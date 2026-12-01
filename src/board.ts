@@ -83,9 +83,9 @@ const PAGE_SIZE = 60;
 const labels: Record<Status, string> = {
   todo: "Start task",
   progress: "Complete task",
-  done: "Reopen task",
+  done: "Restart task",
 };
-const checkboxDestination: Record<Status, Status> = { todo: "progress", progress: "done", done: "todo" };
+const checkboxDestination: Record<Status, Status> = { todo: "progress", progress: "done", done: "progress" };
 
 export class Board extends MarkdownRenderChild {
   private widthFrame!: HTMLElement;

@@ -10,6 +10,7 @@ export class TaskIndex {
   started = false;
   private stopped = false;
   private readonly pending = new Map<string, symbol>();
+  private readonly metadataUpdates = new Map<TFile, symbol>();
   private readonly expectedEdits = new Map<string, { before: string; after: string }>();
 
   constructor(
@@ -62,20 +63,33 @@ export class TaskIndex {
 
   async acceptMetadata(file: TFile, source: string, metadata: CachedMetadata): Promise<void> {
     const path = file.path;
-    const indexed = this.notes.get(path);
-    if (indexed && indexed.source !== source && this.expectedEdits.get(path)?.after !== source) {
-      // The cache can report an earlier revision after the board has indexed its own write.
-      const modified = file.stat.mtime;
-      try {
-        const current = await this.app.vault.read(file);
-        if (current !== source || file.path !== path || file.stat.mtime !== modified ||
-          this.app.vault.getFileByPath(path) !== file || this.app.metadataCache.getFileCache(file) !== metadata) return;
-      } catch {
-        console.warn("Progress Checker could not verify a note update");
+    const matchesFile = () => !this.stopped && file.path === path && !this.excluded(path) &&
+      this.app.vault.getFileByPath(path) === file && this.app.metadataCache.getFileCache(file) === metadata;
+    if (!matchesFile()) return;
+    if (!this.notes.has(path) && !metadata.listItems?.some(item => item.task !== undefined)) return;
+    const update = Symbol();
+    this.metadataUpdates.set(file, update);
+    const isCurrent = () => this.metadataUpdates.get(file) === update && matchesFile();
+    try {
+      if (this.notes.get(path)?.source === source) {
+        this.accept(file, source, metadata);
         return;
       }
+      // The vault can change while this read is in flight. Retry the newest event against
+      // a stable file revision, without treating an optimistic board index as authoritative.
+      while (isCurrent()) {
+        const { mtime, size } = file.stat;
+        const current = await this.app.vault.read(file);
+        if (!isCurrent()) return;
+        if (file.stat.mtime !== mtime || file.stat.size !== size) continue;
+        if (current === source) this.accept(file, source, metadata);
+        return;
+      }
+    } catch {
+      if (isCurrent()) console.warn("Progress Checker could not verify a note update");
+    } finally {
+      if (this.metadataUpdates.get(file) === update) this.metadataUpdates.delete(file);
     }
-    this.accept(file, source, metadata);
   }
 
   accept(file: TFile, source: string, metadata: CachedMetadata): void {
@@ -111,7 +125,7 @@ export class TaskIndex {
   async read(file: TFile): Promise<void> {
     const path = file.path;
     if (this.stopped || this.excluded(path) || file.extension !== "md") return;
-    if (this.app.vault.getFileByPath(path) !== file) return;
+    if (this.app.vault.getFileByPath(path) !== file || this.metadataUpdates.has(file)) return;
     const metadata = this.app.metadataCache.getFileCache(file);
     if (!metadata) return;
     if (!metadata.listItems?.some(item => item.task !== undefined)) {
@@ -124,10 +138,13 @@ export class TaskIndex {
     this.pending.set(path, token);
     try {
       const source = await this.app.vault.cachedRead(file);
+      const indexed = this.notes.get(path);
       if (
         this.pending.get(path) === token &&
         file.path === path &&
         file.stat.mtime === modified &&
+        !this.metadataUpdates.has(file) &&
+        (indexed?.metadata !== metadata || indexed.source === source) &&
         this.app.metadataCache.getFileCache(file) === metadata
       ) {
         this.accept(file, source, metadata);
@@ -149,6 +166,7 @@ export class TaskIndex {
   }
 
   move(oldPath: string, file: TFile): void {
+    this.metadataUpdates.delete(file);
     const note = this.notes.get(oldPath);
     this.remove(oldPath);
     if (note) this.accept(file, note.source, note.metadata);
@@ -158,6 +176,7 @@ export class TaskIndex {
   stop(): void {
     this.stopped = true;
     this.pending.clear();
+    this.metadataUpdates.clear();
     this.expectedEdits.clear();
     this.notes.clear();
   }

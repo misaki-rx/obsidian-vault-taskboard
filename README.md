@@ -10,7 +10,7 @@ Requires Obsidian 1.5.7 or later. From a checkout of this repo, run `npm ci` and
 
 Run **Progress Checker: Open board** from the command palette. The plugin opens `Progress Check.md` in Reading view and creates it on first use.
 
-- Click a **To Do** checkbox to start a task. Drag a card by its handle or click the handle to choose a column.
+- Click a checkbox in **To Do** or **Done** to move the task to **In Progress**. Drag a card by its handle or click the handle to choose a column.
 - Assign or create categories from a card, then filter the board by category. Click the note name on a card to jump to the source task.
 - Use a card's folder menu to assign or create a project. **All projects** groups tasks into collapsible panels. Select a project to focus on it, and use the category filter to narrow the results.
 - Long project panels scroll independently. Scroll over the panel header or between panels to move through the note.
