@@ -16,7 +16,7 @@ interface Controller {
   categories(): readonly Category[];
   projects(): readonly Project[];
   subscribe(listener: () => void): () => void;
-  move(tasks: Task[], status: Status): Promise<Task[]>;
+  move(task: Task, status: Status): Promise<boolean>;
   categorize(task: Task, category: Category | null, create: boolean): Promise<Category | null>;
   setProject(task: Task, choice: ProjectChoice): Promise<string | null>;
   refresh(): Promise<void>;
@@ -81,23 +81,22 @@ interface Drag {
 
 const PAGE_SIZE = 60;
 const labels: Record<Status, string> = {
-  todo: "Select task",
+  todo: "Start task",
   progress: "Complete task",
   done: "Reopen task",
 };
+const checkboxDestination: Record<Status, Status> = { todo: "progress", progress: "done", done: "todo" };
 
 export class Board extends MarkdownRenderChild {
   private widthFrame!: HTMLElement;
   private root!: HTMLElement;
   private message!: HTMLElement;
-  private start!: HTMLButtonElement;
   private filter!: HTMLSelectElement;
   private projectFilter!: HTMLSelectElement;
   private panelList!: HTMLElement;
   private readonly panels = new Map<string, Panel>();
   private readonly expanded = new Set<string>([""]);
   private readonly cards = new Map<string, Card>();
-  private readonly selected = new Map<string, Task>();
   private readonly pending = new Set<string>();
   private readonly recentTasks = new Set<string>();
   private categoryNames: readonly Category[] = [];
@@ -136,13 +135,6 @@ export class Board extends MarkdownRenderChild {
     this.filter = toolbar.createEl("select", { attr: { "aria-label": "Filter by category" } });
     this.syncCategories();
     this.filter.addEventListener("change", () => this.onFilterChange());
-
-    this.start = toolbar.createEl("button", {
-      cls: "mod-cta pc-batch",
-      attr: { type: "button" },
-    });
-    this.start.hidden = true;
-    this.start.addEventListener("click", () => void this.move([...this.selected.values()], "progress"));
 
     const refresh = toolbar.createEl("button", {
       cls: "pc-refresh",
@@ -276,7 +268,6 @@ export class Board extends MarkdownRenderChild {
 
   private onFilterChange(): void {
     for (const panel of this.panels.values()) panel.limits.clear();
-    this.selected.clear();
     this.revealKey = undefined;
     this.scrollTarget = undefined;
     this.schedule();
@@ -387,7 +378,6 @@ export class Board extends MarkdownRenderChild {
       return groups;
     };
     const single = this.projectFilter.value !== ALL_PROJECTS;
-    const validSelection = new Set<string>();
     const recent = new Map<string, { task: Task; project: string }>();
     let reveal: { task: Task; status: Status; project: string } | undefined;
     for (const task of tasks) {
@@ -400,19 +390,12 @@ export class Board extends MarkdownRenderChild {
       if (this.revealKey === task.key) reveal = { task, status, project };
       else if (createdKey && this.recentTasks.has(createdKey)) recent.set(createdKey, { task, project });
       else groupsFor(project)[status].push(task);
-      if (status === "todo" && (single || this.expanded.has(project)) &&
-        this.selected.get(task.key) === task) validSelection.add(task.key);
     }
     for (const key of this.recentTasks) {
       const created = recent.get(key);
       if (created) groupsFor(created.project).todo.unshift(created.task);
     }
     if (reveal) groupsFor(reveal.project)[reveal.status].unshift(reveal.task);
-    for (const key of this.selected.keys()) {
-      if (!validSelection.has(key)) this.selected.delete(key);
-    }
-    this.updateBatch();
-
     const visible = new Set<string>();
     const projectList = [{ id: "", name: NO_PROJECT }, ...(this.projectList ?? [])];
     for (const { id, name } of projectList) {
@@ -479,13 +462,6 @@ export class Board extends MarkdownRenderChild {
     }
   }
 
-  private updateBatch(): void {
-    const count = this.selected.size;
-    this.start.hidden = count === 0;
-    this.start.disabled = [...this.selected.keys()].some(key => this.pending.has(key));
-    this.start.textContent = count ? `Move ${count} to In Progress` : "";
-  }
-
   private createCard(task: Task, status: Status): Card {
     const element = this.containerEl.ownerDocument.createElement("article");
     element.className = "pc-card";
@@ -510,14 +486,8 @@ export class Board extends MarkdownRenderChild {
     const card: Card = { element, title, source, checkbox, category, project, handle, details, summary, body, task, status };
     this.cards.set(task.key, card);
     checkbox.addEventListener("change", () => {
-      if (card.status === "todo") {
-        if (checkbox.checked) this.selected.set(card.task.key, card.task);
-        else this.selected.delete(card.task.key);
-        this.updateBatch();
-      } else {
-        checkbox.checked = card.status === "done";
-        void this.move([card.task], card.status === "done" ? "todo" : "done");
-      }
+      checkbox.checked = card.status === "done";
+      void this.move(card.task, checkboxDestination[card.status]);
     });
     category.addEventListener("change", () => {
       const target = category.value;
@@ -568,9 +538,10 @@ export class Board extends MarkdownRenderChild {
     card.task = task;
     card.status = status;
     card.title.textContent = title;
-    card.checkbox.checked = status === "done" || this.selected.has(task.key);
+    card.checkbox.checked = status === "done";
     card.checkbox.disabled = busy;
     card.checkbox.setAttribute("aria-label", `${labels[status]}: ${title}`);
+    card.checkbox.title = labels[status];
     card.handle.disabled = busy;
     card.handle.setAttribute("aria-label", `Move task: ${title}`);
     card.handle.title = "Drag to another column or open the move menu";
@@ -621,7 +592,7 @@ export class Board extends MarkdownRenderChild {
       if (status === card.status) continue;
       menu.addItem(item => item
         .setTitle(`Move to ${statusLabels[status]}`)
-        .onClick(() => void this.move([card.task], status)));
+        .onClick(() => void this.move(card.task, status)));
     }
     const rect = card.handle.getBoundingClientRect();
     this.activeMenu = menu;
@@ -632,19 +603,19 @@ export class Board extends MarkdownRenderChild {
   }
 
   private async assignCategory(task: Task, category: Category | null, create: boolean): Promise<void> {
-    await this.run([task], async () => {
+    await this.run(task, async () => {
       const assigned = await this.controller.categorize(task, category, create);
       if (!this.closed && !this.matchesFilter(assigned ?? "")) {
         const state = this.controller.state(task);
         this.offerReveal("Category updated.", assigned ?? "", state?.projectId ?? "", taskStatus(task, state), task.key);
       }
-      return [task];
+      return true;
     });
   }
 
   private async assignProject(task: Task, choice: ProjectChoice): Promise<void> {
     const previous = this.controller.state(task)?.projectId ?? "";
-    await this.run([task], async () => {
+    await this.run(task, async () => {
       const project = await this.controller.setProject(task, choice) ?? "";
       if (!this.closed && project !== previous) {
         const state = this.controller.state(task);
@@ -652,26 +623,26 @@ export class Board extends MarkdownRenderChild {
         if (this.matchesProject(project)) this.showPanel(project, status, task.key);
         else this.offerReveal("Project updated.", state?.category ?? "", project, status, task.key);
       }
-      return [task];
+      return true;
     });
   }
 
-  private async run(tasks: Task[], operation: () => Promise<Task[]>): Promise<Task[]> {
-    if (!tasks.length || tasks.some(task => this.pending.has(task.key))) return [];
-    for (const task of tasks) this.pending.add(task.key);
+  private async run(task: Task, operation: () => Promise<boolean>): Promise<boolean> {
+    if (this.pending.has(task.key)) return false;
+    this.pending.add(task.key);
+    const card = this.cards.get(task.key);
+    if (card) card.checkbox.disabled = true;
     this.schedule();
     try {
-      const successful = await operation();
-      for (const task of successful) this.selected.delete(task.key);
-      return successful;
+      return await operation();
     } finally {
-      for (const task of tasks) this.pending.delete(task.key);
+      this.pending.delete(task.key);
       this.schedule();
     }
   }
 
-  private move(tasks: Task[], status: Status): Promise<Task[]> {
-    return this.run(tasks, () => this.controller.move(tasks, status));
+  private move(task: Task, status: Status): Promise<boolean> {
+    return this.run(task, () => this.controller.move(task, status));
   }
 
   private beginDrag(event: PointerEvent, card: Card): void {
@@ -713,8 +684,8 @@ export class Board extends MarkdownRenderChild {
     this.cancelDrag();
     if (target && panel) {
       const active = panel.active;
-      void this.move([drag.card.task], target).then(moved => {
-        if (moved.length && !this.closed && panel.active === active) this.activate(panel, target);
+      void this.move(drag.card.task, target).then(moved => {
+        if (moved && !this.closed && panel.active === active) this.activate(panel, target);
       });
     }
   }

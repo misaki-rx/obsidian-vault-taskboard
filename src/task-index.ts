@@ -10,6 +10,7 @@ export class TaskIndex {
   started = false;
   private stopped = false;
   private readonly pending = new Map<string, symbol>();
+  private readonly expectedEdits = new Map<string, { before: string; after: string }>();
 
   constructor(
     private readonly app: App,
@@ -51,6 +52,32 @@ export class TaskIndex {
     return tasks;
   }
 
+  expectLineEdit(path: string, before: string, after: string): () => void {
+    const expected = { before, after };
+    this.expectedEdits.set(path, expected);
+    return () => {
+      if (this.expectedEdits.get(path) === expected) this.expectedEdits.delete(path);
+    };
+  }
+
+  async acceptMetadata(file: TFile, source: string, metadata: CachedMetadata): Promise<void> {
+    const path = file.path;
+    const indexed = this.notes.get(path);
+    if (indexed && indexed.source !== source && this.expectedEdits.get(path)?.after !== source) {
+      // The cache can report an earlier revision after the board has indexed its own write.
+      const modified = file.stat.mtime;
+      try {
+        const current = await this.app.vault.read(file);
+        if (current !== source || file.path !== path || file.stat.mtime !== modified ||
+          this.app.vault.getFileByPath(path) !== file || this.app.metadataCache.getFileCache(file) !== metadata) return;
+      } catch {
+        console.warn("Progress Checker could not verify a note update");
+        return;
+      }
+    }
+    this.accept(file, source, metadata);
+  }
+
   accept(file: TFile, source: string, metadata: CachedMetadata): void {
     const path = file.path;
     this.pending.delete(path);
@@ -61,7 +88,18 @@ export class TaskIndex {
     const last = this.notes.get(path);
     if (last?.source === source && last.metadata === metadata) return;
 
-    const tasks = collectTasks(path, source, metadata);
+    let tasks = collectTasks(path, source, metadata);
+    const expected = this.expectedEdits.get(path);
+    // Keep queued clicks valid across our own line edits, but invalidate them after external edits.
+    if (last && (last.source === source || (expected?.before === last.source && expected.after === source))) {
+      const previousByLine = new Map(last.tasks.map(task => [task.line, task]));
+      tasks = tasks.map(task => {
+        const previous = previousByLine.get(task.line);
+        return previous && previous.title === task.title && previous.details === task.details &&
+          previous.marker === task.marker && previous.blockId === task.blockId &&
+          previous.anchorLine === task.anchorLine ? previous : task;
+      });
+    }
     if (tasks.length) {
       this.notes.set(path, { source, metadata, tasks });
       this.notify();
@@ -120,6 +158,7 @@ export class TaskIndex {
   stop(): void {
     this.stopped = true;
     this.pending.clear();
+    this.expectedEdits.clear();
     this.notes.clear();
   }
 }

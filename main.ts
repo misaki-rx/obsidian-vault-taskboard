@@ -106,7 +106,7 @@ export default class ProgressChecker extends Plugin {
           this.listeners.add(listener);
           return () => this.listeners.delete(listener);
         },
-        move: (tasks, status) => this.change(tasks, { status }),
+        move: (task, status) => this.moveTask(task, status),
         categorize: (task, category, create) => this.setTaskCategory(task, category, create),
         setProject: (task, choice) => this.setTaskProject(task, choice),
         refresh: () => this.index.refresh(),
@@ -137,7 +137,7 @@ export default class ProgressChecker extends Plugin {
     });
 
     this.registerEvent(this.app.metadataCache.on("changed", (file, source, metadata) => {
-      if (this.index.started) this.index.accept(file, source, metadata);
+      if (this.index.started) void this.index.acceptMetadata(file, source, metadata);
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.onRename(file, oldPath)));
     this.registerEvent(this.app.vault.on("delete", file => this.onDelete(file)));
@@ -264,7 +264,7 @@ export default class ProgressChecker extends Plugin {
   private async updateTaskMetadata(
     task: Task,
     change: Change,
-    registries: Partial<Pick<BoardData, "customCategories" | "projects">>,
+    registries: Partial<Pick<BoardData, "customCategories" | "projects">> = {},
   ): Promise<void> {
     try {
       await this.changeNote(task.path, [task], change, registries);
@@ -324,34 +324,10 @@ export default class ProgressChecker extends Plugin {
     return { path, blockId, category, projectId: projectId ?? undefined };
   }
 
-  private change(tasks: Task[], change: Change): Promise<Task[]> {
-    return this.enqueue(async () => {
-      const byPath = new Map<string, Task[]>();
-      for (const task of tasks) {
-        const group = byPath.get(task.path) ?? [];
-        group.push(task);
-        byPath.set(task.path, group);
-      }
-
-      const changed: Task[] = [];
-      let failure: unknown;
-      for (const [path, group] of byPath) {
-        try {
-          await this.changeNote(path, group, change);
-          changed.push(...group);
-        } catch (error) {
-          failure = error;
-          const file = this.app.vault.getFileByPath(path);
-          if (file) void this.index.read(file);
-        }
-      }
-      if (failure) {
-        this.report(`Could not update ${tasks.length - changed.length} task(s). Refresh the board and try again`, failure);
-      }
-      return changed;
-    }).catch(error => {
-      this.report("Could not update the board", error);
-      return [];
+  private moveTask(task: Task, status: Status): Promise<boolean> {
+    return this.enqueue(() => this.updateTaskMetadata(task, { status })).then(() => true).catch(error => {
+      this.report("Could not move the task. Refresh the board and try again", error);
+      return false;
     });
   }
 
@@ -425,12 +401,19 @@ export default class ProgressChecker extends Plugin {
     }
     await this.persistTaskChange(stateChanged ? next : undefined, async () => {
       if (!edits.length) return;
-      const source = await this.app.vault.process(file, current => {
-        this.validateSource(file, path, current, note.source);
-        return editTaskLines(current, edits);
-      });
-      const indexed = this.index.notes.get(path);
-      if (file.path === path && indexed === note) this.index.accept(file, source, note.metadata);
+      let clearExpectedEdit: (() => void) | undefined;
+      try {
+        const source = await this.app.vault.process(file, current => {
+          this.validateSource(file, path, current, note.source);
+          const updated = editTaskLines(current, edits);
+          clearExpectedEdit = this.index.expectLineEdit(path, current, updated);
+          return updated;
+        });
+        const indexed = this.index.notes.get(path);
+        if (file.path === path && indexed?.source === note.source) this.index.accept(file, source, indexed.metadata);
+      } finally {
+        clearExpectedEdit?.();
+      }
     });
   }
 
