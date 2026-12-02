@@ -23,6 +23,7 @@ const { outputFiles } = await build({
           export class TFile {}
           export class TFolder {}
           export const Menu = {}, Notice = {}, Setting = {}, MarkdownRenderer = {}, setIcon = () => {};
+          export const prepareFuzzySearch = () => {}, renderResults = () => {};
         `,
       }));
     },

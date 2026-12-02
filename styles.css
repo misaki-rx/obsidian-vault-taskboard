@@ -491,3 +491,17 @@
     display: none;
   }
 }
+.pc-project-picker input {
+  width: 100%;
+}
+
+.pc-project-picker-list {
+  max-height: 45vh;
+  overflow-y: auto;
+  margin-block: 8px;
+}
+
+.pc-project-picker-keys {
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}

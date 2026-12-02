@@ -29,4 +29,4 @@ The plugin stores categories, project assignments, and **In Progress** status in
 
 Place the cursor on a Markdown checkbox in Live Preview or Source mode, then run **Progress Checker: Assign project to current task**. To bind a key, find the command under **Settings → Hotkeys**. In Vim mode you can run it from Normal mode.
 
-Type to search, use the arrow keys to navigate, and press Enter to select an existing project, **+ Project**, or **No project**. Press Esc to cancel. The command works with newly typed tasks before they appear on the board.
+The project list starts focused. Use **j/k** or the arrow keys to navigate. Press **/** to search and **Tab** to return to the filtered list. Press **Enter** to select an existing project, **+ Project**, or **No project**, and **Esc** to cancel. The command works with newly typed tasks before they appear on the board.
