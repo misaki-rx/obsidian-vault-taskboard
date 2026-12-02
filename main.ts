@@ -1,16 +1,22 @@
 import { MarkdownView, Notice, Plugin, TFile, TFolder } from "obsidian";
-import type { TAbstractFile } from "obsidian";
+import type { Editor, TAbstractFile } from "obsidian";
 import { Board } from "./src/board";
+import { editorTasks, type EditorTaskTarget } from "./src/editor-task";
 import { appendTask, DEFAULT_INBOX, taskTitle, type CreatedTask, type TaskDraft } from "./src/new-task";
 import {
   builtInCategories, categoryName, editTaskLines, findCategory, hasBoardBlock, labelKey,
-  projectName, stateKey, taskStatus,
+  parseTaskLine, projectName, stateKey, taskIdInsertion, taskStatus,
   type Category, type LineEdit, type Project, type ProjectChoice, type Status, type Task, type TaskState,
 } from "./src/model";
+import { CREATE_PROJECT, openProjectModal, TaskProjectPicker } from "./src/project-ui";
 import { TaskIndex } from "./src/task-index";
 
 const DEFAULT_BOARD = "Progress Check.md";
 const BOARD_BLOCK = "```progress-check\n```\n";
+
+function editorText(source: string): string {
+  return source.replace(/\r\n|\r/g, "\n");
+}
 
 interface BoardData {
   boardPath: string;
@@ -84,6 +90,7 @@ export default class ProgressChecker extends Plugin {
   private data: BoardData = { boardPath: DEFAULT_BOARD, customCategories: [], projects: [], tasks: {} };
   private index!: TaskIndex;
   private readonly listeners = new Set<() => void>();
+  private readonly editorRevisions = new WeakMap<Editor, number>();
   private queue: Promise<unknown> = Promise.resolve();
   private loaded = true;
 
@@ -136,6 +143,21 @@ export default class ProgressChecker extends Plugin {
       },
     });
 
+    this.addCommand({
+      id: "assign-project-to-current-task",
+      name: "Assign project to current task",
+      editorCheckCallback: (checking, editor, { file }) => {
+        if (!file || file.extension !== "md" || !this.isTaskDestination(file.path, this.data.boardPath)) return false;
+        const { line } = editor.getCursor();
+        if (!parseTaskLine(editor.getLine(line))) return false;
+        if (!checking) this.openTaskProjectPicker(editor, file, line);
+        return true;
+      },
+    });
+
+    this.registerEvent(this.app.workspace.on("editor-change", editor => {
+      this.editorRevisions.set(editor, this.editorRevision(editor) + 1);
+    }));
     this.registerEvent(this.app.metadataCache.on("changed", (file, source, metadata) => {
       if (this.index.started) void this.index.acceptMetadata(file, source, metadata);
     }));
@@ -258,6 +280,106 @@ export default class ProgressChecker extends Plugin {
       const { projectId, projects } = this.resolveProject(choice);
       await this.updateTaskMetadata(task, { projectId }, { projects });
       return projectId;
+    });
+  }
+
+  private editorRevision(editor: Editor): number {
+    return this.editorRevisions.get(editor) ?? 0;
+  }
+
+  private readEditorTasks(editor: Editor, path: string, source: string) {
+    const indexed = this.index.notes.get(path);
+    return editorTasks(editor, source, indexed && editorText(indexed.source) === source ? indexed.tasks : undefined);
+  }
+
+  private openTaskProjectPicker(editor: Editor, file: TFile, line: number): void {
+    const path = file.path;
+    const source = editor.getValue();
+    const task = this.readEditorTasks(editor, path, source).find(task => task.line === line);
+    if (!task) {
+      new Notice("Progress Checker: Place the cursor on a Markdown task.");
+      return;
+    }
+    const disk = this.app.vault.read(file).then(editorText, () => null);
+    const target: EditorTaskTarget = { editor, file, path, task, source, revision: this.editorRevision(editor), disk };
+    const current = task.blockId ? this.data.tasks[stateKey(path, task.blockId)]?.projectId : undefined;
+    const submit = (choice: ProjectChoice) => this.enqueue(() => this.assignEditorTaskProject(target, choice));
+    new TaskProjectPicker(this.app, this.data.projects, current, choice => {
+      if (choice === CREATE_PROJECT) {
+        openProjectModal(this.app, () => this.data.projects, submit);
+      } else {
+        void submit(choice).catch(error => {
+          new Notice(`Progress Checker: ${error instanceof Error ? error.message : "Could not assign the project."}`);
+        });
+      }
+    }).open();
+  }
+
+  private async assignEditorTaskProject(target: EditorTaskTarget, choice: ProjectChoice): Promise<void> {
+    const { editor, file, path, task: original } = target;
+    const changed = "The source task changed. Run the command again.";
+    const validateEditor = () => {
+      const active = this.app.workspace.activeEditor;
+      if (!this.loaded || active?.editor !== editor || active.file !== file ||
+        file.path !== path || this.app.vault.getFileByPath(path) !== file ||
+        !this.isTaskDestination(path, this.data.boardPath)) {
+        throw new Error("The source editor changed. Run the command again.");
+      }
+    };
+    const baseline = await target.disk;
+    validateEditor();
+    if (baseline === null) throw new Error("Could not read the source note. Run the command again.");
+    const validateDisk = async () => {
+      const { mtime, size } = file.stat;
+      const current = editorText(await this.app.vault.read(file));
+      validateEditor();
+      const source = editor.getValue();
+      if (mtime !== file.stat.mtime || size !== file.stat.size || (current !== baseline && current !== source)) {
+        throw new Error("The source note changed on disk. Let Obsidian sync the editor and try again.");
+      }
+      // A second editor can have pending changes to the same note.
+      this.app.workspace.iterateAllLeaves(leaf => {
+        const view = leaf.view;
+        if (view instanceof MarkdownView && view.getMode() === "source" && view.file === file &&
+          view.editor !== editor && view.editor.getValue() !== current && view.editor.getValue() !== source) {
+          throw new Error("Another editor has unsaved changes to this note.");
+        }
+      });
+      return source;
+    };
+
+    const source = await validateDisk();
+    const revision = this.editorRevision(editor);
+    if (!original.blockId && (revision !== target.revision || source !== target.source)) throw new Error(changed);
+    const tasks = this.readEditorTasks(editor, path, source);
+    const matches = tasks.filter(task => original.blockId ? task.blockId === original.blockId : task.line === original.line);
+    if (matches.length > 1) throw new Error("Multiple source tasks have the same block ID.");
+    const task = matches[0];
+    if (!task || task.blockId !== original.blockId) throw new Error(changed);
+
+    const { projectId, projects } = this.resolveProject(choice);
+    const old = task.blockId ? this.data.tasks[stateKey(path, task.blockId)] : undefined;
+    if (old?.projectId === (projectId ?? undefined)) return;
+
+    const blockId = task.blockId ?? this.makeBlockId(source);
+    const key = stateKey(path, blockId);
+    const state = { ...old };
+    if (projectId) state.projectId = projectId;
+    else delete state.projectId;
+    const next = { ...this.data, projects: projects ?? this.data.projects, tasks: { ...this.data.tasks } };
+    if (state.progress || state.category || state.projectId) next.tasks[key] = state;
+    else delete next.tasks[key];
+
+    await this.persistTaskChange(next, async () => {
+      if (await validateDisk() !== source || this.editorRevision(editor) !== revision || editor.getValue() !== source) {
+        throw new Error(changed);
+      }
+      if (!task.blockId) {
+        const line = task.anchorLine ?? task.line;
+        const { ch, text } = taskIdInsertion(editor.getLine(line), blockId, task.anchorLine !== undefined);
+        editor.replaceRange(text, { line, ch });
+      }
+      // Let Obsidian save the editor buffer and publish its matching metadata.
     });
   }
 
@@ -444,7 +566,7 @@ export default class ProgressChecker extends Plugin {
       const view = leaf.view;
       if (
         view instanceof MarkdownView && view.file === file && view.getMode() === "source" &&
-        view.editor.getValue() !== current.replace(/\r\n|\r/g, "\n")
+        view.editor.getValue() !== editorText(current)
       ) {
         throw new Error("The source note has unsaved edits.");
       }
@@ -453,7 +575,7 @@ export default class ProgressChecker extends Plugin {
 
   private makeBlockId(source: string): string {
     let id: string;
-    do { id = this.randomId("pc"); } while (source.includes(`^${id}`));
+    do { id = this.randomId("pc"); } while (source.includes(id));
     return id;
   }
 

@@ -24,3 +24,9 @@ To embed the board in another note, add this block and open the note in Reading 
 ````
 
 The plugin stores categories, project assignments, and **In Progress** status in its own data and can add block IDs to source notes to keep track of those tasks.
+
+## Assign a project while editing
+
+Place the cursor on a Markdown checkbox in Live Preview or Source mode, then run **Progress Checker: Assign project to current task**. To bind a key, find the command under **Settings → Hotkeys**. In Vim mode you can run it from Normal mode.
+
+Type to search, use the arrow keys to navigate, and press Enter to select an existing project, **+ Project**, or **No project**. Press Esc to cancel. The command works with newly typed tasks before they appear on the board.

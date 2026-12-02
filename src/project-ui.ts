@@ -1,4 +1,4 @@
-import type { App } from "obsidian";
+import { FuzzySuggestModal, type App, type FuzzyMatch } from "obsidian";
 import { NameModal } from "./category-ui";
 import { labelKey, projectName, type Project, type ProjectChoice } from "./model";
 
@@ -32,4 +32,47 @@ export function openProjectModal(
     const existing = projects().find(project => labelKey(project.name) === labelKey(name));
     return submit(existing?.id ?? { name });
   }).open();
+}
+
+type ProjectOption = { label: string; choice: string | null };
+
+export class TaskProjectPicker extends FuzzySuggestModal<ProjectOption> {
+  constructor(
+    app: App,
+    private readonly projects: readonly Project[],
+    private readonly current: string | undefined,
+    private readonly choose: (choice: ProjectOption["choice"]) => void,
+  ) {
+    super(app);
+    this.setPlaceholder("Search projects");
+    this.inputEl.setAttribute("aria-label", "Search projects");
+    this.setInstructions([
+      { command: "↑ ↓", purpose: "navigate" },
+      { command: "↵", purpose: "select" },
+      { command: "esc", purpose: "close" },
+    ]);
+  }
+
+  getItems(): ProjectOption[] {
+    return [
+      ...this.projects.map(project => ({ label: project.name, choice: project.id })),
+      { label: NO_PROJECT, choice: null },
+      { label: "+ Project", choice: CREATE_PROJECT },
+    ];
+  }
+
+  getItemText(option: ProjectOption): string {
+    return option.label;
+  }
+
+  renderSuggestion(match: FuzzyMatch<ProjectOption>, el: HTMLElement): void {
+    super.renderSuggestion(match, el);
+    if ((match.item.choice ?? undefined) === this.current) {
+      el.createSpan({ cls: "pc-current-project", text: " (current)" });
+    }
+  }
+
+  onChooseItem(option: ProjectOption): void {
+    this.choose(option.choice);
+  }
 }

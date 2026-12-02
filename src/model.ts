@@ -92,11 +92,22 @@ const fallbackIdPattern = /[\t ]*<!-- progress-check:(pc-[a-f0-9]{16}) -->[\t ]*
 const generatedIdPattern = /^pc-[a-f0-9]{16}$/;
 const newParagraphPattern = /^(?:`{3,}|~{3,}|#{1,6}(?:\s|$)|>|(?:[-*_][\t ]*){3,}$)/;
 
-function parseTaskLine(line: string) {
+export function parseTaskLine(line: string) {
   const match = taskPattern.exec(line);
   if (!match) return;
   const [, prefix, marker, close, body] = match;
   return { prefix, marker, close, body };
+}
+
+export function taskBlockId(line: string, allowAnchor = true): string | undefined {
+  return fallbackIdPattern.exec(line)?.[1] ?? (allowAnchor ? blockIdPattern.exec(line)?.[1] : undefined);
+}
+
+export function taskIdInsertion(line: string, id: string, useBlockId: boolean): { ch: number; text: string } {
+  return {
+    ch: line.trimEnd().length,
+    text: useBlockId ? ` ^${id}` : ` <!-- progress-check:${id} -->`,
+  };
 }
 
 function stripId(line: string, blockId?: string): string {
@@ -175,11 +186,8 @@ export function editTaskLines(source: string, edits: LineEdit[]): string {
     if (newBlockId) {
       const anchorIndex = (task.anchorLine ?? task.line) * 2;
       const content = lines[anchorIndex];
-      const text = content.trimEnd();
-      const id = task.anchorLine === undefined
-        ? `<!-- progress-check:${newBlockId} -->`
-        : `^${newBlockId}`;
-      lines[anchorIndex] = `${text} ${id}${content.slice(text.length)}`;
+      const { ch, text } = taskIdInsertion(content, newBlockId, task.anchorLine !== undefined);
+      lines[anchorIndex] = content.slice(0, ch) + text + content.slice(ch);
     }
   }
   return lines.join("");
