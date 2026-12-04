@@ -475,11 +475,15 @@ export class Board extends MarkdownRenderChild {
     const handle = row.createEl("button", { cls: "pc-handle", text: "⠿", attr: { type: "button" } });
 
     const footer = content.createDiv({ cls: "pc-card-footer" });
-    const category = footer.createEl("select", { cls: "pc-category" });
+    const category = footer.createEl("select", {
+      cls: "pc-category", attr: { title: "Change category" },
+    });
     fillCategories(category, this.categoryNames, "assign");
     const projectField = footer.createDiv({ cls: "pc-card-project" });
     setIcon(projectField.createSpan({ cls: "pc-project-icon" }), "folder");
-    const project = projectField.createEl("select", { cls: "pc-task-project" });
+    const project = projectField.createEl("select", {
+      cls: "pc-task-project", attr: { title: "Change project" },
+    });
     fillProjects(project, this.projectList ?? [], "assign");
     const source = footer.createEl("button", { cls: "pc-source", attr: { type: "button" } });
 
@@ -548,11 +552,10 @@ export class Board extends MarkdownRenderChild {
     card.category.disabled = busy;
     const state = this.controller.state(task);
     card.category.value = state?.category ?? "";
-    card.category.setAttribute("aria-label", `Category: ${title}`);
+    card.category.setAttribute("aria-label", `Change category: ${title}`);
     card.project.disabled = busy;
     card.project.value = state?.projectId ?? "";
-    card.project.setAttribute("aria-label", `Project: ${title}`);
-    card.project.title = card.project.selectedOptions[0]?.textContent ?? NO_PROJECT;
+    card.project.setAttribute("aria-label", `Change project: ${title}`);
     card.source.textContent = (task.path.split("/").pop() ?? task.path).replace(/\.md$/i, "");
     card.source.title = task.path;
     card.source.setAttribute("aria-label", `Open source note: ${task.path}`);
