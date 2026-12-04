@@ -2,6 +2,8 @@
 
 Vault Taskboard brings Markdown checkboxes from across your Obsidian vault into one Kanban board with **To Do**, **In Progress**, and **Done** columns. Completing or reopening a task updates the checkbox in its source note.
 
+![Project Penguin example board with tasks in To Do, In Progress, and Done](docs/images/project-penguin-kanban.png)
+
 ## Install
 
 Requires Obsidian 1.5.7 or later. From a checkout of this repo, run `npm ci` and `npm run build`. Copy `main.js`, `manifest.json`, and `styles.css` into `.obsidian/plugins/progress-checker/` in your vault, then enable **Progress Checker** under **Settings → Community plugins**.
