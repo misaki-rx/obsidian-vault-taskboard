@@ -8,6 +8,7 @@ import {
 import type { CreatedTask, TaskDraft } from "./new-task";
 import { NewTaskModal } from "./new-task-modal";
 import { ALL_PROJECTS, CREATE_PROJECT, fillProjects, NO_PROJECT, openProjectModal } from "./project-ui";
+import { taskChildren } from "./subtasks";
 
 interface Controller {
   app: App;
@@ -23,6 +24,7 @@ interface Controller {
   open(task: Task): Promise<void>;
   destinations(): TFile[];
   create(draft: TaskDraft): Promise<CreatedTask>;
+  createSubtask(parent: Task, title: string): Promise<void>;
   width(): number | undefined;
   saveWidth(width: number | undefined): Promise<void>;
 }
@@ -65,6 +67,16 @@ interface Card {
   details: HTMLDetailsElement;
   summary: HTMLElement;
   body: HTMLElement;
+  addSubtask: HTMLButtonElement;
+  subtaskStatus: HTMLElement;
+  subtaskToggle: HTMLButtonElement;
+  subtaskList: HTMLElement;
+  moreSubtasks: HTMLButtonElement;
+  subtaskForm: HTMLFormElement;
+  subtaskTitle: HTMLInputElement;
+  childLimit: number;
+  childrenOpen: boolean;
+  rootTask: Task;
   task: Task;
   status: Status;
   renderChild?: MarkdownRenderChild;
@@ -102,6 +114,7 @@ export class Board extends MarkdownRenderChild {
   private categoryNames: readonly Category[] = [];
   private projectList?: readonly Project[];
   private revealKey?: string;
+  private followTask?: string;
   private scrollTarget?: string;
   private frame?: number;
   private drag?: Drag;
@@ -368,6 +381,8 @@ export class Board extends MarkdownRenderChild {
     this.message.hidden = !this.message.textContent;
 
     this.syncProjects();
+    const children = taskChildren(tasks);
+    const matching = this.matchingTasks(tasks);
     const groupsByProject = new Map<string, TaskGroups>();
     const groupsFor = (id: string) => {
       let groups = groupsByProject.get(id);
@@ -381,10 +396,16 @@ export class Board extends MarkdownRenderChild {
     const recent = new Map<string, { task: Task; project: string }>();
     let reveal: { task: Task; status: Status; project: string } | undefined;
     for (const task of tasks) {
+      if (task.parentKey || (matching && !matching.has(task.key))) continue;
       const state = this.controller.state(task);
       const project = state?.projectId ?? "";
-      if (!this.matchesFilter(state?.category ?? "") || !this.matchesProject(project)) continue;
+      if (!this.matchesProject(project)) continue;
       const status = taskStatus(task, state);
+      if (task.key === this.followTask) {
+        this.followTask = undefined;
+        const panel = this.panels.get(project);
+        if (panel) this.activate(panel, status);
+      }
       const createdKey = status === "todo" && this.recentTasks.size && task.blockId
         ? stateKey(task.path, task.blockId) : undefined;
       if (this.revealKey === task.key) reveal = { task, status, project };
@@ -411,7 +432,7 @@ export class Board extends MarkdownRenderChild {
       panel.toggle.setAttribute("aria-expanded", String(open));
       panel.title.textContent = name;
       panel.count.textContent = statuses.map(status => `${statusLabels[status]} ${groups[status].length}`).join(" · ");
-      if (open) this.renderColumns(panel, groups, loading, visible);
+      if (open) this.renderColumns(panel, groups, loading, visible, children);
       else {
         for (const column of panel.columns.values()) {
           if (column.list.childElementCount) column.list.replaceChildren();
@@ -438,7 +459,21 @@ export class Board extends MarkdownRenderChild {
     }
   }
 
-  private renderColumns(panel: Panel, groups: TaskGroups, loading: boolean, visible: Set<string>): void {
+  private matchingTasks(tasks: Task[]): Set<string> | undefined {
+    if (this.filter.value === ALL_CATEGORIES) return;
+    const matching = new Set<string>();
+    for (let i = tasks.length - 1; i >= 0; i -= 1) {
+      const task = tasks[i];
+      if (!matching.has(task.key) && !this.matchesFilter(this.controller.state(task)?.category ?? "")) continue;
+      matching.add(task.key);
+      if (task.parentKey) matching.add(task.parentKey);
+    }
+    return matching;
+  }
+
+  private renderColumns(
+    panel: Panel, groups: TaskGroups, loading: boolean, visible: Set<string>, children: Map<string, Task[]>,
+  ): void {
     this.mountColumns(panel);
     for (const [status, column] of panel.columns) {
       const items = groups[status];
@@ -452,14 +487,39 @@ export class Board extends MarkdownRenderChild {
 
       for (let index = 0; index < amount; index += 1) {
         const task = items[index];
-        const card = this.cards.get(task.key) ?? this.createCard(task, status);
-        this.updateCard(card, task, status);
-        visible.add(task.key);
+        const card = this.renderTask(task, status, task, panel.id, children, visible);
         const current = column.list.children.item(index);
         if (current !== card.element) column.list.insertBefore(card.element, current);
       }
       while (column.list.children.length > amount) column.list.lastElementChild?.remove();
     }
+  }
+
+  private renderTask(
+    task: Task, status: Status, rootTask: Task, project: string, children: Map<string, Task[]>, visible: Set<string>,
+  ): Card {
+    const card = this.cards.get(task.key) ?? this.createCard(task, status);
+    card.rootTask = rootTask;
+    this.updateCard(card, task, status, project);
+    visible.add(task.key);
+    const items = children.get(task.key) ?? [];
+    const completed = items.filter(child => taskStatus(child, this.controller.state(child)) === "done").length;
+    card.subtaskToggle.hidden = !items.length;
+    card.subtaskToggle.textContent = `${completed}/${items.length} subtasks`;
+    card.subtaskToggle.setAttribute("aria-expanded", String(card.childrenOpen));
+    const amount = card.childrenOpen ? Math.min(items.length, card.childLimit) : 0;
+    card.subtaskList.hidden = amount === 0;
+    for (let i = 0; i < amount; i += 1) {
+      const child = items[i];
+      const childStatus = taskStatus(child, this.controller.state(child));
+      const nested = this.renderTask(child, childStatus, rootTask, project, children, visible);
+      const current = card.subtaskList.children.item(i);
+      if (current !== nested.element) card.subtaskList.insertBefore(nested.element, current);
+    }
+    while (card.subtaskList.children.length > amount) card.subtaskList.lastElementChild?.remove();
+    card.moreSubtasks.hidden = !card.childrenOpen || amount >= items.length;
+    card.moreSubtasks.textContent = `Show more subtasks (${items.length - amount})`;
+    return card;
   }
 
   private createCard(task: Task, status: Status): Card {
@@ -475,6 +535,7 @@ export class Board extends MarkdownRenderChild {
     const handle = row.createEl("button", { cls: "pc-handle", text: "⠿", attr: { type: "button" } });
 
     const footer = content.createDiv({ cls: "pc-card-footer" });
+    const subtaskStatus = footer.createSpan({ cls: "pc-subtask-status" });
     const category = footer.createEl("select", {
       cls: "pc-category", attr: { title: "Change category" },
     });
@@ -486,9 +547,75 @@ export class Board extends MarkdownRenderChild {
     });
     fillProjects(project, this.projectList ?? [], "assign");
     const source = footer.createEl("button", { cls: "pc-source", attr: { type: "button" } });
+    const subtaskToggle = footer.createEl("button", {
+      cls: "pc-subtask-toggle", attr: { type: "button", "aria-expanded": "false" },
+    });
+    const addSubtask = footer.createEl("button", {
+      cls: "pc-add-subtask", text: "+ Subtask", attr: { type: "button" },
+    });
+    const subtaskForm = content.createEl("form", { cls: "pc-subtask-form" });
+    subtaskForm.hidden = true;
+    const subtaskTitle = subtaskForm.createEl("input", {
+      attr: { type: "text", placeholder: "Subtask title", "aria-label": "Subtask title", required: "" },
+    });
+    const submit = subtaskForm.createEl("button", { text: "Add", attr: { type: "submit" } });
+    const cancel = subtaskForm.createEl("button", { text: "Cancel", attr: { type: "button" } });
+    const subtaskList = content.createDiv({ cls: "pc-subtask-list" });
+    const moreSubtasks = content.createEl("button", { cls: "pc-more", attr: { type: "button" } });
 
-    const card: Card = { element, title, source, checkbox, category, project, handle, details, summary, body, task, status };
+    const card: Card = {
+      element, title, source, checkbox, category, project, handle, details, summary, body, task, status,
+      addSubtask, subtaskStatus, subtaskToggle, subtaskList, moreSubtasks, subtaskForm, subtaskTitle,
+      childLimit: PAGE_SIZE, childrenOpen: false, rootTask: task,
+    };
     this.cards.set(task.key, card);
+    subtaskToggle.addEventListener("click", () => {
+      card.childrenOpen = !card.childrenOpen;
+      this.schedule();
+    });
+    moreSubtasks.addEventListener("click", () => {
+      card.childLimit += PAGE_SIZE;
+      this.schedule();
+    });
+    addSubtask.addEventListener("click", () => {
+      subtaskForm.hidden = false;
+      subtaskTitle.focus({ preventScroll: true });
+    });
+    const closeForm = () => {
+      subtaskForm.hidden = true;
+      subtaskTitle.value = "";
+      addSubtask.focus({ preventScroll: true });
+    };
+    cancel.addEventListener("click", closeForm);
+    subtaskForm.addEventListener("keydown", event => {
+      event.stopPropagation();
+      if (event.isComposing || submit.disabled) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        closeForm();
+      } else if (event.key === "Enter" && event.target === subtaskTitle) {
+        event.preventDefault();
+        subtaskForm.requestSubmit();
+      }
+    });
+    subtaskForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      await this.run(card.task, async () => {
+        submit.disabled = cancel.disabled = subtaskTitle.readOnly = true;
+        try {
+          await this.controller.createSubtask(card.task, subtaskTitle.value);
+          card.childrenOpen = true;
+          closeForm();
+          return true;
+        } catch (error) {
+          new Notice(error instanceof Error ? error.message : "Could not add the subtask.");
+          subtaskTitle.focus({ preventScroll: true });
+          return false;
+        } finally {
+          submit.disabled = cancel.disabled = subtaskTitle.readOnly = false;
+        }
+      });
+    });
     checkbox.addEventListener("change", () => {
       checkbox.checked = card.status === "done";
       void this.move(card.task, checkboxDestination[card.status]);
@@ -535,13 +662,23 @@ export class Board extends MarkdownRenderChild {
     return card;
   }
 
-  private updateCard(card: Card, task: Task, status: Status): void {
+  private updateCard(card: Card, task: Task, status: Status, project: string): void {
     const previous = card.task;
     const title = task.title || "Untitled task";
     const busy = this.pending.has(task.key);
+    if (previous.parentKey !== task.parentKey || (previous.title !== task.title &&
+        (!previous.blockId || previous.blockId !== task.blockId))) {
+      card.childrenOpen = false;
+      card.childLimit = PAGE_SIZE;
+      card.subtaskForm.hidden = true;
+      card.subtaskTitle.value = "";
+    }
     card.task = task;
     card.status = status;
     card.title.textContent = title;
+    card.subtaskStatus.hidden = !task.parentKey;
+    card.subtaskStatus.dataset.pcStatus = status;
+    card.subtaskStatus.textContent = statusLabels[status];
     card.checkbox.checked = status === "done";
     card.checkbox.disabled = busy;
     card.checkbox.setAttribute("aria-label", `${labels[status]}: ${title}`);
@@ -553,13 +690,16 @@ export class Board extends MarkdownRenderChild {
     const state = this.controller.state(task);
     card.category.value = state?.category ?? "";
     card.category.setAttribute("aria-label", `Change category: ${title}`);
-    card.project.disabled = busy;
-    card.project.value = state?.projectId ?? "";
+    card.project.disabled = busy || Boolean(task.parentKey);
+    card.project.value = project;
     card.project.setAttribute("aria-label", `Change project: ${title}`);
     card.source.textContent = (task.path.split("/").pop() ?? task.path).replace(/\.md$/i, "");
     card.source.title = task.path;
     card.source.setAttribute("aria-label", `Open source note: ${task.path}`);
     card.details.hidden = !task.details;
+    card.addSubtask.hidden = status === "done";
+    card.addSubtask.disabled = busy;
+    if (status === "done") card.subtaskForm.hidden = true;
     if (card.summary.textContent === "" || previous.details !== task.details) {
       card.summary.textContent = task.details;
       this.showDetails(card);
@@ -608,7 +748,7 @@ export class Board extends MarkdownRenderChild {
   private async assignCategory(task: Task, category: Category | null, create: boolean): Promise<void> {
     await this.run(task, async () => {
       const assigned = await this.controller.categorize(task, category, create);
-      if (!this.closed && !this.matchesFilter(assigned ?? "")) {
+      if (!this.closed && !task.parentKey && !this.matchesFilter(assigned ?? "")) {
         const state = this.controller.state(task);
         this.offerReveal("Category updated.", assigned ?? "", state?.projectId ?? "", taskStatus(task, state), task.key);
       }
@@ -645,7 +785,12 @@ export class Board extends MarkdownRenderChild {
   }
 
   private move(task: Task, status: Status): Promise<boolean> {
-    return this.run(task, () => this.controller.move(task, status));
+    return this.run(task, async () => {
+      const root = this.cards.get(task.key)?.rootTask;
+      const moved = await this.controller.move(task, status);
+      if (moved && task.parentKey && root) this.followTask = root.key;
+      return moved;
+    });
   }
 
   private beginDrag(event: PointerEvent, card: Card): void {
@@ -683,12 +828,13 @@ export class Board extends MarkdownRenderChild {
     if (!drag || drag.pointer !== event.pointerId) return;
     if (drag.ghost) this.updateDrag(event);
     const target = statuses.find(status => status === drag.destination?.dataset.pcDrop);
-    const panel = this.panels.get(this.controller.state(drag.card.task)?.projectId ?? "");
+    const panel = this.panels.get(this.controller.state(drag.card.rootTask)?.projectId ?? "");
+    const task = drag.card.task;
     this.cancelDrag();
     if (target && panel) {
       const active = panel.active;
-      void this.move(drag.card.task, target).then(moved => {
-        if (moved && !this.closed && panel.active === active) this.activate(panel, target);
+      void this.move(task, target).then(moved => {
+        if (moved && !this.closed && !task.parentKey && panel.active === active) this.activate(panel, target);
       });
     }
   }

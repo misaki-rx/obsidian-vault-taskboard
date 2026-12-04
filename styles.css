@@ -214,15 +214,18 @@
   display: none;
 }
 
-.pc-board [data-pc-drop="todo"] {
+.pc-board [data-pc-drop="todo"],
+.pc-subtask-status[data-pc-status="todo"] {
   --pc-accent: var(--color-red);
 }
 
-.pc-board [data-pc-drop="progress"] {
+.pc-board [data-pc-drop="progress"],
+.pc-subtask-status[data-pc-status="progress"] {
   --pc-accent: var(--color-blue);
 }
 
-.pc-board [data-pc-drop="done"] {
+.pc-board [data-pc-drop="done"],
+.pc-subtask-status[data-pc-status="done"] {
   --pc-accent: var(--color-green);
 }
 
@@ -325,6 +328,61 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 3px 8px;
+}
+
+.pc-board .pc-add-subtask,
+.pc-board .pc-subtask-toggle {
+  height: auto;
+  padding: 2px 4px;
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.pc-subtask-status {
+  padding: 2px 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--pc-accent) 20%, var(--background-primary));
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+}
+
+.pc-board .pc-add-subtask:hover,
+.pc-board .pc-subtask-toggle:hover {
+  color: var(--text-accent);
+}
+
+.pc-subtask-toggle::before {
+  content: "▸";
+  margin-inline-end: 3px;
+}
+
+.pc-subtask-toggle[aria-expanded="true"]::before {
+  content: "▾";
+}
+
+.pc-subtask-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-block: 3px;
+}
+
+.pc-subtask-form input {
+  flex: 1 1 100%;
+  min-width: 0;
+}
+
+.pc-subtask-list {
+  display: grid;
+  gap: 5px;
+  padding-inline-start: 6px;
+  border-inline-start: 2px solid var(--background-modifier-border);
+}
+
+.pc-subtask-list .pc-card-content {
+  padding: 6px;
 }
 
 .pc-category {

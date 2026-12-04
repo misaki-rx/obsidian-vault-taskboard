@@ -1,18 +1,20 @@
 import { MarkdownView, Notice, Plugin, TFile, TFolder } from "obsidian";
 import type { Editor, TAbstractFile } from "obsidian";
 import { Board } from "./src/board";
-import { editorTasks, type EditorTaskTarget } from "./src/editor-task";
+import { containsNewSubtask, editorTasks, type EditorTaskTarget } from "./src/editor-task";
 import { appendTask, DEFAULT_INBOX, taskTitle, type CreatedTask, type TaskDraft } from "./src/new-task";
 import {
   builtInCategories, categoryName, editTaskLines, findCategory, hasBoardBlock, labelKey,
   parseTaskLine, projectName, stateKey, taskIdInsertion, taskStatus,
-  type Category, type LineEdit, type Project, type ProjectChoice, type Status, type Task, type TaskState,
+  type Category, type LineEdit, type NoteTasks, type Project, type ProjectChoice, type Status, type Task, type TaskState,
 } from "./src/model";
 import { CREATE_PROJECT, openProjectModal, TaskProjectPicker } from "./src/project-ui";
 import { TaskIndex } from "./src/task-index";
+import { insertSubtask, subtaskMove, subtaskSync } from "./src/subtasks";
 
 const DEFAULT_BOARD = "Progress Check.md";
 const BOARD_BLOCK = "```progress-check\n```\n";
+const SUBTASK_PROJECT_MESSAGE = "A subtask inherits its project. Assign the project to the top-level task.";
 
 function editorText(source: string): string {
   return source.replace(/\r\n|\r/g, "\n");
@@ -27,6 +29,7 @@ interface BoardData {
 }
 
 type Change = { status: Status } | { category: Category | null } | { projectId: string | null };
+class SourceChangedError extends Error {}
 
 function restoreData(raw: unknown): BoardData {
   const data = raw as Partial<BoardData> | null;
@@ -91,12 +94,14 @@ export default class ProgressChecker extends Plugin {
   private index!: TaskIndex;
   private readonly listeners = new Set<() => void>();
   private readonly editorRevisions = new WeakMap<Editor, number>();
+  private readonly pendingSubtaskSync = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
   private loaded = true;
 
   async onload(): Promise<void> {
     this.data = restoreData(await this.loadData());
-    this.index = new TaskIndex(this.app, path => path === this.data.boardPath, () => this.notify());
+    this.index = new TaskIndex(this.app, path => path === this.data.boardPath, () => this.notify(),
+      (path, note) => this.scheduleSubtaskSync(path, note));
 
     this.registerMarkdownCodeBlockProcessor("progress-check", (_source, element, context) => {
       context.addChild(new Board(element, {
@@ -121,6 +126,7 @@ export default class ProgressChecker extends Plugin {
         destinations: () => this.app.vault.getMarkdownFiles()
           .filter(file => this.isTaskDestination(file.path, context.sourcePath)),
         create: draft => this.enqueue(() => this.createTask(draft, context.sourcePath)),
+        createSubtask: (parent, title) => this.enqueue(() => this.createSubtask(parent, title)),
         width: () => this.data.boardWidth,
         saveWidth: width => this.enqueue(async () => {
           if (width === this.data.boardWidth) return;
@@ -300,6 +306,10 @@ export default class ProgressChecker extends Plugin {
       new Notice("Progress Checker: Place the cursor on a Markdown task.");
       return;
     }
+    if (task.isSubtask) {
+      new Notice(`Progress Checker: ${SUBTASK_PROJECT_MESSAGE}`);
+      return;
+    }
     const disk = this.app.vault.read(file).then(editorText, () => null);
     const target: EditorTaskTarget = { editor, file, path, task, source, revision: this.editorRevision(editor), disk };
     const current = task.blockId ? this.data.tasks[stateKey(path, task.blockId)]?.projectId : undefined;
@@ -356,6 +366,7 @@ export default class ProgressChecker extends Plugin {
     if (matches.length > 1) throw new Error("Multiple source tasks have the same block ID.");
     const task = matches[0];
     if (!task || task.blockId !== original.blockId) throw new Error(changed);
+    if (task.isSubtask) throw new Error(SUBTASK_PROJECT_MESSAGE);
 
     const { projectId, projects } = this.resolveProject(choice);
     const old = task.blockId ? this.data.tasks[stateKey(path, task.blockId)] : undefined;
@@ -389,7 +400,7 @@ export default class ProgressChecker extends Plugin {
     registries: Partial<Pick<BoardData, "customCategories" | "projects">> = {},
   ): Promise<void> {
     try {
-      await this.changeNote(task.path, [task], change, registries);
+      await this.changeNote(task, change, registries);
     } catch (error) {
       const file = this.app.vault.getFileByPath(task.path);
       if (file) void this.index.read(file);
@@ -448,23 +459,69 @@ export default class ProgressChecker extends Plugin {
 
   private moveTask(task: Task, status: Status): Promise<boolean> {
     return this.enqueue(() => this.updateTaskMetadata(task, { status })).then(() => true).catch(error => {
-      this.report("Could not move the task. Refresh the board and try again", error);
+      new Notice(`Progress Checker: ${error instanceof Error ? error.message : "Could not move the task."}`);
       return false;
     });
   }
 
+  private async createSubtask(parent: Task, input: string): Promise<void> {
+    const title = taskTitle(input);
+    const file = this.app.vault.getFileByPath(parent.path);
+    const note = this.index.notes.get(parent.path);
+    if (!file || note?.byKey.get(parent.key) !== parent) throw new SourceChangedError("The source task changed.");
+    if (taskStatus(parent, this.stateFor(parent)) === "done") throw new Error("Restart the task first.");
+    const id = this.makeBlockId(note.source);
+    const updated = insertSubtask(note.source, note.metadata, parent, title, id);
+    if (!containsNewSubtask(editorText(updated), parent.line, id)) {
+      throw new Error("This list cannot be extended here. Add the subtask in the source note.");
+    }
+    await this.app.vault.process(file, current => {
+      this.validateSource(file, parent.path, current, note.source);
+      return updated;
+    });
+  }
+
+  private scheduleSubtaskSync(path: string, indexed: NoteTasks): void {
+    if (!indexed.children.size || this.pendingSubtaskSync.has(path)) return;
+    this.pendingSubtaskSync.add(path);
+    void this.enqueue(async () => {
+      this.pendingSubtaskSync.delete(path);
+      const file = this.app.vault.getFileByPath(path);
+      const note = this.index.notes.get(path);
+      if (!file || !note?.children.size) return;
+      const changes = subtaskSync(note, task => this.stateFor(task));
+      await this.applyNoteChanges(file, path, note, Array.from(changes, ([task, status]) => [task, { status }]));
+    }).catch(error => {
+      if (this.loaded && !(error instanceof SourceChangedError)) this.report("Could not sync subtasks", error);
+    });
+  }
+
   private async changeNote(
-    path: string,
-    tasks: Task[],
+    task: Task,
     change: Change,
     registries: Partial<Pick<BoardData, "customCategories" | "projects">> = {},
   ): Promise<void> {
+    const { path } = task;
     const file = this.app.vault.getFileByPath(path);
     const note = this.index.notes.get(path);
-    if (!file || !note || tasks.some(task => !note.tasks.includes(task))) {
-      throw new Error("The task list changed.");
+    if (!file || note?.byKey.get(task.key) !== task) {
+      throw new SourceChangedError("The task list changed. Try again.");
     }
+    const changes: [Task, Change][] = "status" in change
+      ? Array.from(subtaskMove(note, task, change.status, item => this.stateFor(item)),
+        ([affected, status]) => [affected, { status }])
+      : [[task, change]];
+    await this.applyNoteChanges(file, path, note, changes, registries);
+  }
 
+  private async applyNoteChanges(
+    file: TFile,
+    path: string,
+    note: NoteTasks,
+    changes: [Task, Change][],
+    registries: Partial<Pick<BoardData, "customCategories" | "projects">> = {},
+  ): Promise<void> {
+    if (!changes.length) return;
     const counts = new Map<string, number>();
     for (const { blockId } of note.tasks) {
       if (blockId) counts.set(blockId, (counts.get(blockId) ?? 0) + 1);
@@ -479,15 +536,14 @@ export default class ProgressChecker extends Plugin {
     };
     const edits: LineEdit[] = [];
     let stateChanged = Boolean(registries.customCategories || registries.projects);
-    for (const task of tasks) {
+    for (const [task, change] of changes) {
       const old = this.stateFor(task);
       const state = { ...old };
       let marker = task.marker;
 
       if ("status" in change) {
         const target = change.status;
-        if (taskStatus(task, old) === target) continue;
-        marker = target === "done" ? "x" : " ";
+        if (taskStatus(task, old) !== target) marker = target === "done" ? "x" : " ";
         if (target === "progress") state.progress = true;
         else delete state.progress;
       } else if ("category" in change) {
@@ -522,7 +578,10 @@ export default class ProgressChecker extends Plugin {
       this.validateSource(file, path, latest, note.source);
     }
     await this.persistTaskChange(stateChanged ? next : undefined, async () => {
-      if (!edits.length) return;
+      if (!edits.length) {
+        this.validateSource(file, path, await this.app.vault.read(file), note.source);
+        return;
+      }
       let clearExpectedEdit: (() => void) | undefined;
       try {
         const source = await this.app.vault.process(file, current => {
@@ -531,8 +590,7 @@ export default class ProgressChecker extends Plugin {
           clearExpectedEdit = this.index.expectLineEdit(path, current, updated);
           return updated;
         });
-        const indexed = this.index.notes.get(path);
-        if (file.path === path && indexed?.source === note.source) this.index.accept(file, source, indexed.metadata);
+        await this.index.acceptLineEdit(file, note, source);
       } finally {
         clearExpectedEdit?.();
       }
@@ -561,14 +619,16 @@ export default class ProgressChecker extends Plugin {
   }
 
   private validateSource(file: TFile, path: string, current: string, indexed: string): void {
-    if (file.path !== path || current !== indexed) throw new Error("The source note changed.");
+    if (file.path !== path || this.app.vault.getFileByPath(path) !== file || current !== indexed) {
+      throw new SourceChangedError("The source note changed. Try again after it syncs.");
+    }
     this.app.workspace.iterateAllLeaves(leaf => {
       const view = leaf.view;
       if (
         view instanceof MarkdownView && view.file === file && view.getMode() === "source" &&
         view.editor.getValue() !== editorText(current)
       ) {
-        throw new Error("The source note has unsaved edits.");
+        throw new SourceChangedError("The source note has unsaved edits.");
       }
     });
   }

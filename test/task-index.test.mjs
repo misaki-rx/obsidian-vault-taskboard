@@ -105,6 +105,24 @@ test("a board line edit preserves other task references for queued clicks", asyn
   assert.equal(f.index.all()[1], next);
 });
 
+test("does not publish a batch line edit after another write has changed the note", async () => {
+  const before = "- [ ] Parent\n- [ ] Child";
+  const board = "- [x] Parent\n- [x] Child";
+  const external = before + "\n- [ ] Concurrent addition";
+  const f = fixture(before);
+  const note = f.index.notes.get(f.file.path);
+  f.write(board);
+  let finishRead;
+  f.vault.read = () => new Promise(resolve => { finishRead = resolve; });
+  const publish = f.index.acceptLineEdit(f.file, note, board);
+  f.write(external);
+  f.vault.read = async () => external;
+  await f.event(external);
+  finishRead(board);
+  await publish;
+  assert.equal(f.index.notes.get(f.file.path).source, external);
+});
+
 test("renaming a note refreshes its tasks while an old-path event is pending", async () => {
   const before = "- [ ] Existing";
   const edited = before + "\n- [ ] External addition";

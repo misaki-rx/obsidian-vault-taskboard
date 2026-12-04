@@ -17,6 +17,8 @@ Run **Progress Checker: Open board** from the command palette. The plugin opens 
 - Use a card's folder menu to assign or create a project. **All projects** groups tasks into collapsible panels. Select a project to focus on it, and use the category filter to narrow the results.
 - Long project panels scroll independently. Scroll over the panel header or between panels to move through the note.
 - Use **+ New task** to add a Markdown task to an existing note or to `Progress Inbox.md` by default.
+- Use **+ Subtask** on a **To Do** or **In Progress** card to add a nested checkbox in the same note. The subtask counter expands the list. Subtasks stay with their parent project and can have their own categories.
+- Starting a subtask moves its parent to **In Progress**. Finishing every subtask completes the parent, and reopening any subtask reopens the parent. Nested checkboxes edited in the source note follow the same rules.
 
 To embed the board in another note, add this block and open the note in Reading view.
 

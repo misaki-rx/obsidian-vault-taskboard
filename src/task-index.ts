@@ -1,5 +1,6 @@
 import type { App, CachedMetadata, TFile } from "obsidian";
 import { collectTasks, type NoteTasks, type Task } from "./model";
+import { taskChildren } from "./subtasks";
 
 const READ_BATCH_SIZE = 20;
 
@@ -17,6 +18,7 @@ export class TaskIndex {
     private readonly app: App,
     private readonly excluded: (path: string) => boolean,
     private readonly notify: () => void,
+    private readonly indexed?: (path: string, note: NoteTasks) => void,
   ) {}
 
   async start(): Promise<void> {
@@ -61,6 +63,21 @@ export class TaskIndex {
     };
   }
 
+  async acceptLineEdit(file: TFile, before: NoteTasks, source: string): Promise<void> {
+    const path = file.path;
+    const { mtime, size } = file.stat;
+    try {
+      const current = await this.app.vault.read(file);
+      if (current === source && file.stat.mtime === mtime && file.stat.size === size &&
+          file.path === path && this.app.vault.getFileByPath(path) === file &&
+          this.notes.get(path) === before) {
+        this.accept(file, source, before.metadata);
+      }
+    } catch {
+      // A verified metadata event can still publish the written note.
+    }
+  }
+
   async acceptMetadata(file: TFile, source: string, metadata: CachedMetadata): Promise<void> {
     const path = file.path;
     const matchesFile = () => !this.stopped && file.path === path && !this.excluded(path) &&
@@ -100,7 +117,10 @@ export class TaskIndex {
       return;
     }
     const last = this.notes.get(path);
-    if (last?.source === source && last.metadata === metadata) return;
+    if (last?.source === source && last.metadata === metadata) {
+      this.indexed?.(path, last);
+      return;
+    }
 
     let tasks = collectTasks(path, source, metadata);
     const expected = this.expectedEdits.get(path);
@@ -111,12 +131,14 @@ export class TaskIndex {
         const previous = previousByLine.get(task.line);
         return previous && previous.title === task.title && previous.details === task.details &&
           previous.marker === task.marker && previous.blockId === task.blockId &&
-          previous.anchorLine === task.anchorLine ? previous : task;
+          previous.anchorLine === task.anchorLine && previous.parentKey === task.parentKey ? previous : task;
       });
     }
     if (tasks.length) {
-      this.notes.set(path, { source, metadata, tasks });
+      const note = { source, metadata, tasks, byKey: new Map(tasks.map(task => [task.key, task])), children: taskChildren(tasks) };
+      this.notes.set(path, note);
       this.notify();
+      this.indexed?.(path, note);
     } else {
       this.remove(path);
     }

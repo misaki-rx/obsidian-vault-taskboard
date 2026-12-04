@@ -6,6 +6,7 @@ export interface EditorTask {
   line: number;
   blockId?: string;
   anchorLine?: number;
+  isSubtask: boolean;
 }
 
 export interface EditorTaskTarget {
@@ -41,9 +42,28 @@ const markdownParser = parser.configure({
   }],
 });
 
+export function containsNewSubtask(source: string, parentLine: number, id: string): boolean {
+  const lines = source.split("\n");
+  const child = lines.findIndex(line => taskBlockId(line) === id);
+  if (child < 0) return false;
+  const offsetOf = (line: number) => lines.slice(0, line).reduce((offset, text) => offset + text.length + 1, 0);
+  const start = offsetOf(child);
+  const parentStart = offsetOf(parentLine);
+  const tree = markdownParser.parse(source.replace(frontmatter, text => text.replace(/[^\n]/g, " ")));
+  let node = tree.resolveInner(start + lines[child].length, -1);
+  while (node.parent && node.name !== "ListItem") node = node.parent;
+  if (node.name !== "ListItem" || node.from < start || node.from >= start + lines[child].length) return false;
+  for (let ancestor = node.parent; ancestor; ancestor = ancestor.parent) {
+    if (ancestor.name === "ListItem" && ancestor.from >= parentStart &&
+        ancestor.from < parentStart + lines[parentLine].length) return true;
+  }
+  return false;
+}
+
 export function editorTasks(editor: Editor, source: string, indexed: readonly Task[] = []): EditorTask[] {
   const tasks: EditorTask[] = [];
   const byLine = new Map(indexed.map(task => [task.line, task]));
+  const taskStarts = new Set<number>();
   // YAML can contain list or fence syntax of its own. Keep its offsets when masking it.
   const markdown = source.replace(frontmatter, text => text.replace(/[^\n]/g, " "));
   markdownParser.parse(markdown).iterate({
@@ -53,13 +73,16 @@ export function editorTasks(editor: Editor, source: string, indexed: readonly Ta
       const text = editor.getLine(line);
       const parsed = parseTaskLine(text);
       if (!parsed) return;
+      taskStarts.add(node.from);
       const known = byLine.get(line);
       if (known) {
-        tasks.push(known);
+        tasks.push({ ...known, isSubtask: Boolean(known.parentKey) });
         return;
       }
       if (!parsed.body.trim()) return;
 
+      let parent = node.node.parent;
+      while (parent && !(parent.name === "ListItem" && taskStarts.has(parent.from))) parent = parent.parent;
       const paragraph = node.node.getChild("Paragraph");
       const end = paragraph ? editor.offsetToPos(paragraph.to).line : line;
       const quoted = parsed.prefix.includes(">");
@@ -68,6 +91,7 @@ export function editorTasks(editor: Editor, source: string, indexed: readonly Ta
       tasks.push({
         line,
         blockId,
+        isSubtask: parent !== null,
         // Use the board's comment fallback when the task has no suitable paragraph anchor.
         anchorLine: !paragraph || quoted || blockId || /[\t ]$/.test(anchor) ? undefined : end,
       });

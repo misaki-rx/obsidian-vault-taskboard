@@ -118,3 +118,15 @@ test("a task with a Setext heading uses an ID the board can recover", async () =
   await f.plugin.assignEditorTaskProject(f.target(0), project.id);
   assert.match(f.editor.getValue(), /^- \[ \] Pending <!-- progress-check:pc-[a-f0-9]{16} -->\n  heading\n  ---$/);
 });
+
+test("a nested checkbox inherits its parent project in the editor", async () => {
+  const source = "- [ ] Parent\n  - Group\n    - [ ] Child\n- Group\n  - [ ] Independent task";
+  const f = fixture(source);
+  f.plugin.saveData = async () => {};
+
+  await assert.rejects(f.plugin.assignEditorTaskProject(f.target(2), project.id), /inherits its project/);
+  assert.equal(f.editor.getValue(), source);
+  assert.deepEqual(f.plugin.data.tasks, {});
+  await f.plugin.assignEditorTaskProject(f.target(4), project.id);
+  assert.deepEqual(Object.values(f.plugin.data.tasks), [{ projectId: project.id }]);
+});

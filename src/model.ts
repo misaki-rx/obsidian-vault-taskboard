@@ -63,12 +63,15 @@ export interface Task {
   marker: string;
   blockId?: string;
   anchorLine?: number;
+  parentKey?: string;
 }
 
 export interface NoteTasks {
   source: string;
   metadata: CachedMetadata;
   tasks: Task[];
+  byKey: Map<string, Task>;
+  children: Map<string, Task[]>;
 }
 
 export function stateKey(path: string, blockId: string): string {
@@ -122,11 +125,17 @@ export function collectTasks(path: string, source: string, metadata: CachedMetad
 
   const lines = source.split(/\r\n|\n|\r/);
   const tasks: Task[] = [];
+  const closestTask = new Map<number, string>();
   for (const [index, item] of items.entries()) {
-    if (item.task === undefined) continue;
     const line = item.position.start.line;
-    const parsed = parseTaskLine(lines[line] ?? "");
-    if (!parsed) continue;
+    const parentKey = item.parent < line ? closestTask.get(item.parent) : undefined;
+    const parsed = item.task === undefined ? undefined : parseTaskLine(lines[line] ?? "");
+    if (!parsed) {
+      if (parentKey) closestTask.set(line, parentKey);
+      continue;
+    }
+    const key = JSON.stringify([path, line]);
+    closestTask.set(line, key);
 
     const nextLine = items[index + 1]?.position.start.line ?? lines.length;
     const end = Math.min(item.position.end.line + 1, nextLine);
@@ -155,7 +164,7 @@ export function collectTasks(path: string, source: string, metadata: CachedMetad
       .trim();
 
     tasks.push({
-      key: JSON.stringify([path, line]),
+      key,
       path,
       line,
       title: stripId(parsed.body, blockId).trim(),
@@ -163,6 +172,7 @@ export function collectTasks(path: string, source: string, metadata: CachedMetad
       marker: parsed.marker,
       blockId,
       anchorLine,
+      parentKey,
     });
   }
   return tasks;
