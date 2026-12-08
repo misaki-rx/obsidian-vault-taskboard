@@ -41,7 +41,6 @@ export class BoardWidth extends Component {
         role: "slider",
         tabindex: "0",
         "aria-label": "Board width",
-        title: "Drag to resize the board. Double-click to fit the window.",
       },
     });
     this.fit = this.toolbar.createEl("button", {

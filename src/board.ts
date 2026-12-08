@@ -50,7 +50,6 @@ interface Panel {
   title: HTMLElement;
   count: HTMLElement;
   body: HTMLElement;
-  notesFolder: HTMLButtonElement;
   columns: Map<Status, Column>;
   tabs: Map<Status, HTMLButtonElement>;
   limits: Map<Status, number>;
@@ -101,10 +100,11 @@ interface Drag {
 }
 
 const PAGE_SIZE = 60;
+let nextCardTitleId = 0;
 const labels: Record<Status, string> = {
   todo: "Start task",
   progress: "Complete task",
-  done: "Restart task",
+  done: "Reopen task",
 };
 const checkboxDestination: Record<Status, Status> = { todo: "progress", progress: "done", done: "progress" };
 
@@ -208,12 +208,12 @@ export class Board extends MarkdownRenderChild {
       cls: "pc-project-add", text: "+ New task", attr: { type: "button" },
     });
     const notesFolder = header.createEl("button", {
-      cls: "pc-notes-folder", text: "Note folder", attr: { type: "button" },
+      cls: "pc-notes-folder", text: "Note folder", attr: { type: "button", "aria-label": "Change note folder" },
     });
     notesFolder.hidden = !id;
     const body = element.createDiv({ cls: "pc-project-body", attr: { role: "region" } });
     const panel: Panel = {
-      id, element, toggle, title, count, body, notesFolder,
+      id, element, toggle, title, count, body,
       columns: new Map(), tabs: new Map(), limits: new Map(), active: "todo",
     };
     toggle.addEventListener("click", () => {
@@ -446,7 +446,6 @@ export class Board extends MarkdownRenderChild {
       panel.toggle.disabled = single;
       panel.toggle.setAttribute("aria-expanded", String(open));
       panel.title.textContent = name;
-      if (id) panel.notesFolder.title = this.controller.linkedNoteFolder(id) || "/";
       panel.count.textContent = statuses.map(status => `${statusLabels[status]} ${groups[status].length}`).join(" · ");
       if (open) this.renderColumns(panel, groups, loading, visible, children);
       else {
@@ -547,26 +546,29 @@ export class Board extends MarkdownRenderChild {
     const content = element.createDiv({ cls: "pc-card-content" });
     const row = content.createDiv({ cls: "pc-card-row" });
     const checkbox = row.createEl("input", { attr: { type: "checkbox" } });
-    const title = row.createDiv({ cls: "pc-title" });
-    const handle = row.createEl("button", { cls: "pc-handle", text: "⠿", attr: { type: "button" } });
+    const title = row.createDiv({ cls: "pc-title", attr: { id: `pc-card-title-${++nextCardTitleId}` } });
+    const handle = row.createEl("button", {
+      cls: "pc-handle", text: "⠿", attr: { type: "button", "aria-label": "Move task" },
+    });
 
     const footer = content.createDiv({ cls: "pc-card-footer" });
     const subtaskStatus = footer.createSpan({ cls: "pc-subtask-status" });
-    const category = footer.createEl("select", {
-      cls: "pc-category", attr: { title: "Change category" },
-    });
+    const category = footer.createEl("select", { cls: "pc-category", attr: { "aria-label": "Change category" } });
     fillCategories(category, this.categoryNames, "assign");
     const projectField = footer.createDiv({ cls: "pc-card-project" });
     setIcon(projectField.createSpan({ cls: "pc-project-icon" }), "folder");
-    const project = projectField.createEl("select", {
-      cls: "pc-task-project", attr: { title: "Change project" },
-    });
+    const project = projectField.createEl("select", { cls: "pc-task-project", attr: { "aria-label": "Change project" } });
     fillProjects(project, this.projectList ?? [], "assign");
-    const source = footer.createEl("button", { cls: "pc-source", attr: { type: "button" } });
+    const source = footer.createEl("button", {
+      cls: "pc-source", attr: { type: "button", "aria-label": "Open source note" },
+    });
     const linkedNote = footer.createEl("button", { cls: "pc-linked-note", attr: { type: "button" } });
     const linkedNoteMenu = footer.createEl("button", {
-      cls: "pc-linked-note-menu", attr: { type: "button", title: "Manage linked note", "aria-label": "Manage linked note" },
+      cls: "pc-linked-note-menu", attr: { type: "button", "aria-label": "Manage linked note" },
     });
+    for (const control of [checkbox, handle, category, project, source, linkedNote, linkedNoteMenu]) {
+      control.setAttribute("aria-describedby", title.id);
+    }
     setIcon(linkedNoteMenu, "ellipsis");
     const subtaskToggle = footer.createEl("button", {
       cls: "pc-subtask-toggle", attr: { type: "button", "aria-expanded": "false" },
@@ -713,28 +715,20 @@ export class Board extends MarkdownRenderChild {
     card.subtaskStatus.textContent = statusLabels[status];
     card.checkbox.checked = status === "done";
     card.checkbox.disabled = busy;
-    card.checkbox.setAttribute("aria-label", `${labels[status]}: ${title}`);
-    card.checkbox.title = labels[status];
+    card.checkbox.setAttribute("aria-label", labels[status]);
     card.handle.disabled = busy;
-    card.handle.setAttribute("aria-label", `Move task: ${title}`);
-    card.handle.title = "Drag to another column or open the move menu";
     card.category.disabled = busy;
     const state = this.controller.state(task);
     card.category.value = state?.category ?? "";
-    card.category.setAttribute("aria-label", `Change category: ${title}`);
     card.project.disabled = busy || Boolean(task.parentKey);
     card.project.value = project;
-    card.project.setAttribute("aria-label", `Change project: ${title}`);
     card.source.textContent = (task.path.split("/").pop() ?? task.path).replace(/\.md$/i, "");
-    card.source.title = task.path;
-    card.source.setAttribute("aria-label", `Open source note: ${task.path}`);
     const notePath = state?.linkedNotePath;
     const linked = notePath && this.markdownFile(notePath);
     card.linkedNote.hidden = Boolean(task.parentKey);
     card.linkedNote.disabled = busy;
     card.linkedNote.textContent = linked ? linked.basename : notePath ? "Note missing" : "Link note";
-    card.linkedNote.title = linked ? notePath : notePath ? "Relink note" : "Link note";
-    card.linkedNote.setAttribute("aria-label", linked ? `Open linked note: ${linked.basename}` : card.linkedNote.textContent);
+    card.linkedNote.setAttribute("aria-label", linked ? "Open linked note" : notePath ? "Relink note" : "Link note");
     card.linkedNoteMenu.hidden = Boolean(task.parentKey) || !linked;
     card.linkedNoteMenu.disabled = busy;
     card.details.hidden = !task.details;
