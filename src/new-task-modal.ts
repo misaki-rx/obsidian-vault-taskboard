@@ -1,31 +1,10 @@
-import { FuzzySuggestModal, Modal, Setting, type App, type TFile } from "obsidian";
+import { Modal, Setting, type App, type TFile } from "obsidian";
 import { CategoryModal, CREATE_CATEGORY, fillCategories } from "./category-ui";
 import { findCategory, type Category, type Project, type ProjectChoice } from "./model";
 import { DEFAULT_INBOX, type TaskDraft } from "./new-task";
 import { CREATE_PROJECT, DRAFT_PROJECT, fillProjects, openProjectModal } from "./project-ui";
 
-class DestinationPicker extends FuzzySuggestModal<TFile> {
-  constructor(
-    app: App,
-    private readonly files: TFile[],
-    private readonly choose: (file: TFile) => void,
-  ) {
-    super(app);
-    this.setPlaceholder("Search Markdown notes by name or path…");
-  }
-
-  getItems(): TFile[] {
-    return this.files;
-  }
-
-  getItemText(file: TFile): string {
-    return file.path;
-  }
-
-  onChooseItem(file: TFile): void {
-    this.choose(file);
-  }
-}
+import { VaultPathPicker } from "./vault-path-picker";
 
 export class NewTaskModal extends Modal {
   constructor(
@@ -122,7 +101,7 @@ export class NewTaskModal extends Modal {
       choose.focus();
     };
     choose.addEventListener("click", () => {
-      new DestinationPicker(this.app, this.destinations(), selectDestination).open();
+      new VaultPathPicker(this.app, this.destinations(), "Search Markdown notes by name or path…", selectDestination).open();
     });
     reset.addEventListener("click", () => selectDestination(null));
 

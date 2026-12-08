@@ -1,6 +1,7 @@
-import { MarkdownRenderChild, MarkdownRenderer, Menu, Notice, setIcon, type App, type TFile } from "obsidian";
+import { MarkdownRenderChild, MarkdownRenderer, Menu, Notice, TFolder, setIcon, type App, type TFile } from "obsidian";
 import { BoardWidth } from "./board-width";
 import { ALL_CATEGORIES, CategoryModal, CREATE_CATEGORY, fillCategories } from "./category-ui";
+import { LinkedNoteModal } from "./linked-note-modal";
 import {
   stateKey, statusLabels, statuses, taskStatus,
   type Category, type Project, type ProjectChoice, type Status, type Task, type TaskState,
@@ -9,6 +10,7 @@ import type { CreatedTask, TaskDraft } from "./new-task";
 import { NewTaskModal } from "./new-task-modal";
 import { ALL_PROJECTS, CREATE_PROJECT, fillProjects, NO_PROJECT, openProjectModal } from "./project-ui";
 import { taskChildren } from "./subtasks";
+import { VaultPathPicker } from "./vault-path-picker";
 
 interface Controller {
   app: App;
@@ -22,6 +24,10 @@ interface Controller {
   setProject(task: Task, choice: ProjectChoice): Promise<string | null>;
   refresh(): Promise<void>;
   open(task: Task): Promise<void>;
+  linkedNoteFolder(project: string): string;
+  setLinkedNoteFolder(project: string, folder: TFolder): Promise<void>;
+  linkNote(task: Task, file: TFile | null): Promise<void>;
+  createLinkedNote(task: Task, folder: string, name: string): Promise<TFile>;
   destinations(): TFile[];
   create(draft: TaskDraft): Promise<CreatedTask>;
   createSubtask(parent: Task, title: string): Promise<void>;
@@ -44,6 +50,7 @@ interface Panel {
   title: HTMLElement;
   count: HTMLElement;
   body: HTMLElement;
+  notesFolder: HTMLButtonElement;
   columns: Map<Status, Column>;
   tabs: Map<Status, HTMLButtonElement>;
   limits: Map<Status, number>;
@@ -60,6 +67,8 @@ interface Card {
   element: HTMLElement;
   title: HTMLElement;
   source: HTMLButtonElement;
+  linkedNote: HTMLButtonElement;
+  linkedNoteMenu: HTMLButtonElement;
   checkbox: HTMLInputElement;
   category: HTMLSelectElement;
   project: HTMLSelectElement;
@@ -197,9 +206,13 @@ export class Board extends MarkdownRenderChild {
     const add = header.createEl("button", {
       cls: "pc-project-add", text: "+ New task", attr: { type: "button" },
     });
+    const notesFolder = header.createEl("button", {
+      cls: "pc-notes-folder", text: "Note folder", attr: { type: "button" },
+    });
+    notesFolder.hidden = !id;
     const body = element.createDiv({ cls: "pc-project-body", attr: { role: "region" } });
     const panel: Panel = {
-      id, element, toggle, title, count, body,
+      id, element, toggle, title, count, body, notesFolder,
       columns: new Map(), tabs: new Map(), limits: new Map(), active: "todo",
     };
     toggle.addEventListener("click", () => {
@@ -209,6 +222,7 @@ export class Board extends MarkdownRenderChild {
       this.schedule();
     });
     add.addEventListener("click", () => this.openTaskForm(id || null));
+    notesFolder.addEventListener("click", () => this.chooseNotesFolder(id));
     this.panels.set(id, panel);
     return panel;
   }
@@ -431,6 +445,7 @@ export class Board extends MarkdownRenderChild {
       panel.toggle.disabled = single;
       panel.toggle.setAttribute("aria-expanded", String(open));
       panel.title.textContent = name;
+      if (id) panel.notesFolder.title = this.controller.linkedNoteFolder(id) || "/";
       panel.count.textContent = statuses.map(status => `${statusLabels[status]} ${groups[status].length}`).join(" · ");
       if (open) this.renderColumns(panel, groups, loading, visible, children);
       else {
@@ -547,6 +562,11 @@ export class Board extends MarkdownRenderChild {
     });
     fillProjects(project, this.projectList ?? [], "assign");
     const source = footer.createEl("button", { cls: "pc-source", attr: { type: "button" } });
+    const linkedNote = footer.createEl("button", { cls: "pc-linked-note", attr: { type: "button" } });
+    const linkedNoteMenu = footer.createEl("button", {
+      cls: "pc-linked-note-menu", attr: { type: "button", title: "Manage linked note", "aria-label": "Manage linked note" },
+    });
+    setIcon(linkedNoteMenu, "ellipsis");
     const subtaskToggle = footer.createEl("button", {
       cls: "pc-subtask-toggle", attr: { type: "button", "aria-expanded": "false" },
     });
@@ -564,11 +584,22 @@ export class Board extends MarkdownRenderChild {
     const moreSubtasks = content.createEl("button", { cls: "pc-more", attr: { type: "button" } });
 
     const card: Card = {
-      element, title, source, checkbox, category, project, handle, details, summary, body, task, status,
+      element, title, source, linkedNote, linkedNoteMenu, checkbox, category, project, handle, details, summary, body, task, status,
       addSubtask, subtaskStatus, subtaskToggle, subtaskList, moreSubtasks, subtaskForm, subtaskTitle,
       childLimit: PAGE_SIZE, childrenOpen: false, rootTask: task,
     };
     this.cards.set(task.key, card);
+    linkedNote.addEventListener("click", event => {
+      event.stopPropagation();
+      const path = this.controller.state(card.task)?.linkedNotePath;
+      const file = path && this.markdownFile(path);
+      if (file) void this.openLinkedNote(file);
+      else this.showLinkedNoteMenu(card.task, linkedNote);
+    });
+    linkedNoteMenu.addEventListener("click", event => {
+      event.stopPropagation();
+      this.showLinkedNoteMenu(card.task, linkedNoteMenu);
+    });
     subtaskToggle.addEventListener("click", () => {
       card.childrenOpen = !card.childrenOpen;
       this.schedule();
@@ -696,6 +727,15 @@ export class Board extends MarkdownRenderChild {
     card.source.textContent = (task.path.split("/").pop() ?? task.path).replace(/\.md$/i, "");
     card.source.title = task.path;
     card.source.setAttribute("aria-label", `Open source note: ${task.path}`);
+    const notePath = state?.linkedNotePath;
+    const linked = notePath && this.markdownFile(notePath);
+    card.linkedNote.hidden = Boolean(task.parentKey);
+    card.linkedNote.disabled = busy;
+    card.linkedNote.textContent = linked ? linked.basename : notePath ? "Note missing" : "Link note";
+    card.linkedNote.title = linked ? notePath : notePath ? "Relink note" : "Link note";
+    card.linkedNote.setAttribute("aria-label", linked ? `Open linked note: ${linked.basename}` : card.linkedNote.textContent);
+    card.linkedNoteMenu.hidden = Boolean(task.parentKey) || !linked;
+    card.linkedNoteMenu.disabled = busy;
     card.details.hidden = !task.details;
     card.addSubtask.hidden = status === "done";
     card.addSubtask.disabled = busy;
@@ -729,7 +769,6 @@ export class Board extends MarkdownRenderChild {
   }
 
   private showMoveMenu(card: Card): void {
-    this.activeMenu?.hide();
     const menu = new Menu();
     for (const status of statuses) {
       if (status === card.status) continue;
@@ -737,12 +776,88 @@ export class Board extends MarkdownRenderChild {
         .setTitle(`Move to ${statusLabels[status]}`)
         .onClick(() => void this.move(card.task, status)));
     }
-    const rect = card.handle.getBoundingClientRect();
+    this.showMenu(menu, card.handle);
+  }
+
+  private showMenu(menu: Menu, anchor: HTMLElement): void {
+    this.activeMenu?.hide();
+    const rect = anchor.getBoundingClientRect();
     this.activeMenu = menu;
     menu.onHide(() => {
       if (this.activeMenu === menu) this.activeMenu = undefined;
     });
-    menu.showAtPosition({ x: rect.left, y: rect.bottom });
+    menu.showAtPosition({ x: rect.left, y: rect.bottom }, anchor.ownerDocument);
+  }
+
+  private markdownFile(path: string): TFile | undefined {
+    const file = this.controller.app.vault.getFileByPath(path);
+    return file?.extension.toLowerCase() === "md" ? file : undefined;
+  }
+
+  private async openLinkedNote(file: TFile): Promise<void> {
+    try {
+      await this.controller.app.workspace.getLeaf("tab").openFile(file);
+    } catch (error) {
+      this.noteError(error);
+    }
+  }
+
+  private noteError(error: unknown): void {
+    new Notice(error instanceof Error ? error.message : "Could not update the linked note.");
+  }
+
+  private folders(): TFolder[] {
+    const vault = this.controller.app.vault;
+    const root = vault.getRoot();
+    return [root, ...vault.getAllLoadedFiles().filter((file): file is TFolder => file instanceof TFolder && file !== root)];
+  }
+
+  private chooseNotesFolder(id: string): void {
+    const picker = new VaultPathPicker(this.controller.app, this.folders(), "Search folders…", folder => {
+      void this.controller.setLinkedNoteFolder(id, folder).catch(error => this.noteError(error));
+    });
+    picker.setTitle("Set default note folder");
+    picker.open();
+  }
+
+  private showLinkedNoteMenu(task: Task, anchor: HTMLElement): void {
+    const app = this.controller.app;
+    const state = this.controller.state(task);
+    const menu = new Menu().setUseNativeMenu(false).setNoIcon();
+    const link = (file: TFile | null) => {
+      void this.run(task, async () => {
+        await this.controller.linkNote(task, file);
+        return true;
+      }).catch(error => this.noteError(error));
+    };
+    menu.addItem(item => item.setTitle("Link existing note").onClick(() => {
+      const files = app.vault.getMarkdownFiles().filter(file => file.path !== task.path);
+      new VaultPathPicker(app, files, "Search Markdown notes by name or path…", link).open();
+    }));
+    menu.addItem(item => item.setTitle("Create linked note").onClick(() => {
+      new LinkedNoteModal(
+        app, task.title, this.controller.linkedNoteFolder(state?.projectId ?? ""), () => this.folders(),
+        path => {
+          const slash = path.lastIndexOf("/");
+          const folder = slash < 0 ? app.vault.getRoot() : app.vault.getFolderByPath(path.slice(0, slash));
+          const name = path.slice(slash + 1).normalize("NFC").toLowerCase();
+          return Boolean(folder?.children.some(file => file.name.normalize("NFC").toLowerCase() === name));
+        },
+        async (folder, name) => {
+          let created: TFile | undefined;
+          await this.run(task, async () => {
+            created = await this.controller.createLinkedNote(task, folder, name);
+            return true;
+          });
+          if (!created) throw new Error("The task is busy. Try again.");
+          await this.openLinkedNote(created);
+        },
+      ).open();
+    }));
+    if (state?.linkedNotePath) {
+      menu.addItem(item => item.setTitle("Unlink note").onClick(() => link(null)));
+    }
+    this.showMenu(menu, anchor);
   }
 
   private async assignCategory(task: Task, category: Category | null, create: boolean): Promise<void> {

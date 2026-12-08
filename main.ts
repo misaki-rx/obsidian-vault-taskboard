@@ -2,9 +2,10 @@ import { MarkdownView, Notice, Plugin, TFile, TFolder } from "obsidian";
 import type { Editor, TAbstractFile } from "obsidian";
 import { Board } from "./src/board";
 import { containsNewSubtask, editorTasks, type EditorTaskTarget } from "./src/editor-task";
+import { defaultNotesFolder, isVaultPath, linkedNotePath } from "./src/linked-note";
 import { appendTask, DEFAULT_INBOX, taskTitle, type CreatedTask, type TaskDraft } from "./src/new-task";
 import {
-  builtInCategories, categoryName, editTaskLines, findCategory, hasBoardBlock, labelKey,
+  builtInCategories, categoryName, editTaskLines, findCategory, hasBoardBlock, hasTaskState, labelKey,
   parseTaskLine, projectName, stateKey, taskIdInsertion, taskStatus,
   type Category, type LineEdit, type NoteTasks, type Project, type ProjectChoice, type Status, type Task, type TaskState,
 } from "./src/model";
@@ -28,7 +29,8 @@ interface BoardData {
   tasks: Record<string, TaskState>;
 }
 
-type Change = { status: Status } | { category: Category | null } | { projectId: string | null };
+type Change = { status: Status } | { category: Category | null } | { projectId: string | null } |
+  { linkedNotePath: string | null };
 class SourceChangedError extends Error {}
 
 function restoreData(raw: unknown): BoardData {
@@ -60,7 +62,8 @@ function restoreData(raw: unknown): BoardData {
         if (projectNames.has(key)) continue;
         projectIds.add(project.id);
         projectNames.add(key);
-        projects.push({ id: project.id, name });
+        const notesFolder = project.notesFolder === "" || isVaultPath(project.notesFolder) ? project.notesFolder : undefined;
+        projects.push({ id: project.id, name, notesFolder });
       } catch {
         // Ignore malformed project names from stored data.
       }
@@ -82,7 +85,8 @@ function restoreData(raw: unknown): BoardData {
     if (value?.progress === true) state.progress = true;
     if (typeof value?.category === "string") state.category = findCategory(available, value.category);
     if (typeof value?.projectId === "string" && projectIds.has(value.projectId)) state.projectId = value.projectId;
-    if (state.progress || state.category || state.projectId) tasks[stateKey(pair[0], pair[1])] = state;
+    if (isVaultPath(value?.linkedNotePath) && value.linkedNotePath !== pair[0]) state.linkedNotePath = value.linkedNotePath;
+    if (hasTaskState(state)) tasks[stateKey(pair[0], pair[1])] = state;
   }
   const boardWidth = typeof data?.boardWidth === "number" &&
     Number.isFinite(data.boardWidth) && data.boardWidth > 0 ? data.boardWidth : undefined;
@@ -123,6 +127,10 @@ export default class ProgressChecker extends Plugin {
         setProject: (task, choice) => this.setTaskProject(task, choice),
         refresh: () => this.index.refresh(),
         open: task => this.openTask(task),
+        linkedNoteFolder: projectId => this.linkedNoteFolder(projectId),
+        setLinkedNoteFolder: (id, folder) => this.enqueue(() => this.setLinkedNoteFolder(id, folder)),
+        linkNote: (task, file) => this.enqueue(() => this.linkNote(task, file)),
+        createLinkedNote: (task, folder, name) => this.enqueue(() => this.createLinkedNote(task, folder, name)),
         destinations: () => this.app.vault.getMarkdownFiles()
           .filter(file => this.isTaskDestination(file.path, context.sourcePath)),
         create: draft => this.enqueue(() => this.createTask(draft, context.sourcePath)),
@@ -169,6 +177,9 @@ export default class ProgressChecker extends Plugin {
     }));
     this.registerEvent(this.app.vault.on("rename", (file, oldPath) => this.onRename(file, oldPath)));
     this.registerEvent(this.app.vault.on("delete", file => this.onDelete(file)));
+    this.registerEvent(this.app.vault.on("create", file => {
+      if (file instanceof TFile && file.extension.toLowerCase() === "md") this.notify();
+    }));
   }
 
   onunload(): void {
@@ -378,7 +389,7 @@ export default class ProgressChecker extends Plugin {
     if (projectId) state.projectId = projectId;
     else delete state.projectId;
     const next = { ...this.data, projects: projects ?? this.data.projects, tasks: { ...this.data.tasks } };
-    if (state.progress || state.category || state.projectId) next.tasks[key] = state;
+    if (hasTaskState(state)) next.tasks[key] = state;
     else delete next.tasks[key];
 
     await this.persistTaskChange(next, async () => {
@@ -481,6 +492,75 @@ export default class ProgressChecker extends Plugin {
     });
   }
 
+  private linkedNoteFolder(projectId: string): string {
+    const project = this.data.projects.find(item => item.id === projectId);
+    return project?.notesFolder ?? defaultNotesFolder(project?.name);
+  }
+
+  private async setLinkedNoteFolder(id: string, folder: TFolder): Promise<void> {
+    const project = this.data.projects.find(item => item.id === id);
+    const path = folder.path === "/" ? "" : folder.path;
+    if (!project || (path && this.app.vault.getAbstractFileByPath(path) !== folder)) {
+      throw new Error("The project or folder is no longer available.");
+    }
+    if (project.notesFolder === path) return;
+    const next = { ...this.data, projects: this.data.projects.map(item => item === project
+      ? { ...item, notesFolder: path } : item) };
+    await this.saveData(next);
+    this.data = next;
+    this.notify();
+  }
+
+  private async linkNote(task: Task, file: TFile | null): Promise<void> {
+    if (task.parentKey) throw new Error("Only top-level tasks can link a note.");
+    if (file && (file.path === task.path || file.extension.toLowerCase() !== "md" ||
+        this.app.vault.getFileByPath(file.path) !== file)) {
+      throw new Error("Choose an available Markdown note other than the task's source.");
+    }
+    await this.updateTaskMetadata(task, { linkedNotePath: file?.path ?? null });
+  }
+
+  private async ensureNoteFolder(folder: string): Promise<void> {
+    if (!folder) return;
+    if (!isVaultPath(folder)) throw new Error("Choose a folder in this vault.");
+    let path = "";
+    for (const part of folder.split("/")) {
+      path = path ? path + "/" + part : part;
+      const existing = this.app.vault.getAbstractFileByPath(path);
+      if (existing instanceof TFolder) continue;
+      if (existing) throw new Error(`A file already exists at ${path}.`);
+      try {
+        await this.app.vault.createFolder(path);
+      } catch (error) {
+        if (!(this.app.vault.getAbstractFileByPath(path) instanceof TFolder)) throw error;
+      }
+    }
+  }
+
+  private async createLinkedNote(task: Task, folder: string, name: string): Promise<TFile> {
+    if (task.parentKey) throw new Error("Only top-level tasks can link a note.");
+    const source = this.app.vault.getFileByPath(task.path);
+    const note = this.index.notes.get(task.path);
+    if (!source || note?.byKey.get(task.key) !== task) throw new SourceChangedError("The task list changed. Try again.");
+    if (task.blockId && note.tasks.filter(item => item.blockId === task.blockId).length > 1) {
+      throw new Error("Multiple source tasks have the same block ID.");
+    }
+    this.validateSource(source, task.path, await this.app.vault.read(source), note.source);
+    const path = linkedNotePath(folder, name);
+    await this.ensureNoteFolder(folder);
+    if (this.app.vault.getAbstractFileByPath(path) || await this.app.vault.adapter.exists(path)) {
+      throw new Error("This path already exists. Choose a different note name.");
+    }
+    this.validateSource(source, task.path, await this.app.vault.read(source), note.source);
+    const created = await this.app.vault.create(path, "");
+    try {
+      await this.linkNote(task, created);
+    } catch (error) {
+      throw new Error(`Created ${created.path}. The task could not be linked. Use Link existing note to attach it. ${error instanceof Error ? error.message : ""}`.trim());
+    }
+    return created;
+  }
+
   private scheduleSubtaskSync(path: string, indexed: NoteTasks): void {
     if (!indexed.children.size || this.pendingSubtaskSync.has(path)) return;
     this.pendingSubtaskSync.add(path);
@@ -550,22 +630,26 @@ export default class ProgressChecker extends Plugin {
         if (old?.category === (change.category ?? undefined)) continue;
         if (change.category) state.category = change.category;
         else delete state.category;
-      } else {
+      } else if ("projectId" in change) {
         if (old?.projectId === (change.projectId ?? undefined)) continue;
         if (change.projectId) state.projectId = change.projectId;
         else delete state.projectId;
+      } else {
+        if (old?.linkedNotePath === (change.linkedNotePath ?? undefined)) continue;
+        if (change.linkedNotePath) state.linkedNotePath = change.linkedNotePath;
+        else delete state.linkedNotePath;
       }
 
       if (task.blockId && (counts.get(task.blockId) ?? 0) > 1) {
         throw new Error("Multiple source tasks have the same block ID.");
       }
-      const needsId = !task.blockId && (state.progress || state.category || state.projectId);
+      const needsId = !task.blockId && hasTaskState(state);
       const newBlockId = needsId ? this.makeBlockId(note.source) : undefined;
       const blockId = task.blockId ?? newBlockId;
       if (blockId && (state.progress !== old?.progress || state.category !== old?.category ||
-        state.projectId !== old?.projectId)) {
+        state.projectId !== old?.projectId || state.linkedNotePath !== old?.linkedNotePath)) {
         const key = stateKey(path, blockId);
-        if (state.progress || state.category || state.projectId) next.tasks[key] = state;
+        if (hasTaskState(state)) next.tasks[key] = state;
         else delete next.tasks[key];
         stateChanged = true;
       }
@@ -673,23 +757,48 @@ export default class ProgressChecker extends Plugin {
 
   private async remapPaths(path: string, folder: boolean, destination?: string): Promise<void> {
     const matches = (entry: string) => entry === path || (folder && entry.startsWith(path + "/"));
+    const movedPath = (entry: string) => destination + entry.slice(path.length);
     const previous = this.data;
     const next: BoardData = { ...previous, tasks: {} };
     let changed = false;
+    let missingLink = false;
     for (const [key, state] of Object.entries(previous.tasks)) {
       const [taskPath, id] = JSON.parse(key) as [string, string];
-      if (!matches(taskPath)) {
-        next.tasks[key] = state;
-        continue;
+      const sourceMoved = matches(taskPath);
+      if (sourceMoved) {
+        changed = true;
+        if (!destination) continue;
       }
-      changed = true;
-      if (destination) next.tasks[stateKey(destination + taskPath.slice(path.length), id)] = state;
+      const nextKey = sourceMoved ? stateKey(movedPath(taskPath), id) : key;
+      const link = state.linkedNotePath;
+      if (link && matches(link)) {
+        if (destination) {
+          next.tasks[nextKey] = { ...state, linkedNotePath: movedPath(link) };
+          changed = true;
+          continue;
+        }
+        missingLink = true;
+      }
+      next.tasks[nextKey] = state;
+    }
+    if (folder && destination) {
+      const projects = previous.projects.map(project => {
+        const notesFolder = project.notesFolder ?? defaultNotesFolder(project.name);
+        return matches(notesFolder) ? { ...project, notesFolder: movedPath(notesFolder) } : project;
+      });
+      if (projects.some((project, index) => project !== previous.projects[index])) {
+        next.projects = projects;
+        changed = true;
+      }
     }
     if (matches(previous.boardPath)) {
-      next.boardPath = destination ? destination + previous.boardPath.slice(path.length) : DEFAULT_BOARD;
+      next.boardPath = destination ? movedPath(previous.boardPath) : DEFAULT_BOARD;
       changed = true;
     }
-    if (!changed) return;
+    if (!changed) {
+      if (missingLink) this.notify();
+      return;
+    }
     await this.saveData(next);
     this.data = next;
     this.index.remove(next.boardPath);

@@ -19,6 +19,8 @@ Run **Progress Checker: Open board** from the command palette. The plugin opens 
 - Use **+ New task** to add a Markdown task to an existing note or to `Progress Inbox.md` by default.
 - Use **+ Subtask** on a **To Do** or **In Progress** card to add a nested checkbox in the same note. The subtask counter expands the list. Subtasks stay with their parent project and can have their own categories.
 - Starting a subtask moves its parent to **In Progress**. Finishing every subtask completes the parent, and reopening any subtask reopens the parent. Nested checkboxes edited in the source note follow the same rules.
+- Use **Link note** on a top-level card to attach an existing Markdown note or create one for materials and progress. Click the linked note name to open it in a new tab, or use its menu to replace or unlink it.
+- New linked notes start with a name based on the first 10 characters of the task title. Set a project's default destination with **Note folder** in its panel. Projects default to `Task Notes/<project>/`, and unassigned tasks default to `Task Notes/No Project/`.
 
 To embed the board in another note, add this block and open the note in Reading view.
 

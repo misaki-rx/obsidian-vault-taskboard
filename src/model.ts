@@ -35,11 +35,17 @@ export interface TaskState {
   progress?: true;
   category?: Category;
   projectId?: string;
+  linkedNotePath?: string;
+}
+
+export function hasTaskState(state: TaskState): boolean {
+  return Boolean(state.progress || state.category || state.projectId || state.linkedNotePath);
 }
 
 export interface Project {
   id: string;
   name: string;
+  notesFolder?: string;
 }
 
 export type ProjectChoice = string | { name: string } | null;

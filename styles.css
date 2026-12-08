@@ -394,6 +394,8 @@
 }
 
 .pc-board .pc-source,
+.pc-board .pc-linked-note,
+.pc-board .pc-linked-note-menu,
 .pc-board .pc-handle {
   height: auto;
   background: transparent;
@@ -401,7 +403,8 @@
   color: var(--text-muted);
 }
 
-.pc-board .pc-source {
+.pc-board .pc-source,
+.pc-board .pc-linked-note {
   justify-content: start;
   min-width: 0;
   max-width: 100%;
@@ -409,11 +412,28 @@
   font-size: var(--font-ui-smaller);
   overflow: hidden;
   text-align: start;
+  overflow-wrap: anywhere;
 }
 
-.pc-board .pc-source:hover {
+.pc-board .pc-source:hover,
+.pc-board .pc-linked-note:hover,
+.pc-board .pc-linked-note-menu:hover {
   color: var(--text-accent);
   text-decoration: underline;
+}
+
+.pc-board .pc-linked-note-menu {
+  padding: 2px 4px;
+}
+
+.pc-board .pc-linked-note-menu svg {
+  width: 14px;
+  height: 14px;
+}
+
+.pc-linked-note-preview {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
 }
 
 .pc-board .pc-handle {
