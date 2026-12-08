@@ -4,12 +4,33 @@ import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 
 const { outputFiles } = await build({
-  entryPoints: [fileURLToPath(new URL("../src/linked-note.ts", import.meta.url))],
+  stdin: {
+    contents: 'export * from "./src/linked-note"; export { default as ProgressChecker } from "./main";',
+    resolveDir: fileURLToPath(new URL("..", import.meta.url)),
+  },
   bundle: true,
   format: "esm",
   write: false,
+  plugins: [{
+    name: "obsidian-stub",
+    setup(build) {
+      build.onResolve({ filter: /^obsidian$/ }, args => ({ path: args.path, namespace: "stub" }));
+      build.onLoad({ filter: /.*/, namespace: "stub" }, () => ({ contents: `
+        export class Plugin {}
+        export class MarkdownView {}
+        export class MarkdownRenderChild {}
+        export class Component {}
+        export class Modal {}
+        export class FuzzySuggestModal {}
+        export class TFile {}
+        export class TFolder {}
+        export const Menu = {}, Notice = {}, Setting = {}, MarkdownRenderer = {}, setIcon = () => {};
+        export const prepareFuzzySearch = () => {}, renderResults = () => {};
+      ` }));
+    },
+  }],
 });
-const { defaultNotesFolder, isVaultPath, linkedNotePath, suggestedNoteName } = await import(
+const { defaultNotesFolder, isVaultPath, linkedNotePath, suggestedNoteName, ProgressChecker } = await import(
   "data:text/javascript;base64," + Buffer.from(outputFiles[0].contents).toString("base64")
 );
 
@@ -36,4 +57,52 @@ test("a suggested note name stays valid with repeated Markdown extensions", () =
     const name = suggestedNoteName(title, folder, () => false);
     assert.equal(linkedNotePath(folder, name), `${folder}/${expected}.md`);
   }
+});
+
+test("a task has one link, and replacing or unlinking preserves the note files", async () => {
+  const plugin = new ProgressChecker();
+  const task = { key: "task", path: "Tasks.md", blockId: "task-id" };
+  const source = "- [ ] Task ^task-id";
+  const files = new Map();
+  const addFile = path => {
+    const file = { path, extension: "md" };
+    files.set(path, file);
+    return file;
+  };
+  addFile(task.path);
+  const first = addFile("First.md");
+  const second = addFile("Second.md");
+  plugin.app = {
+    vault: {
+      getFileByPath: path => files.get(path),
+      getAbstractFileByPath: path => files.get(path),
+      read: async () => source,
+      adapter: { exists: async path => files.has(path) },
+      create: async path => addFile(path),
+    },
+    workspace: { iterateAllLeaves() {} },
+  };
+  plugin.index = { notes: new Map([[task.path, { source, tasks: [task], byKey: new Map([[task.key, task]]) }]]), read() {} };
+  plugin.saveData = async () => {};
+  const current = () => plugin.stateFor(task)?.linkedNotePath;
+
+  await plugin.linkNote(task, first, undefined);
+  assert.equal(current(), first.path);
+  await assert.rejects(plugin.linkNote(task, second, undefined), /linked note changed/i);
+  await assert.rejects(plugin.createLinkedNote(task, "", "Stale", undefined), /linked note changed/i);
+  assert.equal(files.has("Stale.md"), false);
+
+  plugin.saveData = async () => { throw new Error("Save failed"); };
+  await assert.rejects(plugin.linkNote(task, second, first.path), /Save failed/);
+  assert.equal(current(), first.path);
+  plugin.saveData = async () => {};
+
+  await plugin.linkNote(task, second, first.path);
+  assert.equal(current(), second.path);
+  const replacement = await plugin.createLinkedNote(task, "", "Replacement", second.path);
+  assert.equal(current(), replacement.path);
+  await assert.rejects(plugin.linkNote(task, null, second.path), /linked note changed/i);
+  await plugin.linkNote(task, null, replacement.path);
+  assert.equal(current(), undefined);
+  assert.deepEqual([...files.keys()], [task.path, first.path, second.path, replacement.path]);
 });

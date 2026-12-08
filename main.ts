@@ -129,8 +129,9 @@ export default class ProgressChecker extends Plugin {
         open: task => this.openTask(task),
         linkedNoteFolder: projectId => this.linkedNoteFolder(projectId),
         setLinkedNoteFolder: (id, folder) => this.enqueue(() => this.setLinkedNoteFolder(id, folder)),
-        linkNote: (task, file) => this.enqueue(() => this.linkNote(task, file)),
-        createLinkedNote: (task, folder, name) => this.enqueue(() => this.createLinkedNote(task, folder, name)),
+        linkNote: (task, file, expected) => this.enqueue(() => this.linkNote(task, file, expected)),
+        createLinkedNote: (task, folder, name, expected) =>
+          this.enqueue(() => this.createLinkedNote(task, folder, name, expected)),
         destinations: () => this.app.vault.getMarkdownFiles()
           .filter(file => this.isTaskDestination(file.path, context.sourcePath)),
         create: draft => this.enqueue(() => this.createTask(draft, context.sourcePath)),
@@ -511,8 +512,15 @@ export default class ProgressChecker extends Plugin {
     this.notify();
   }
 
-  private async linkNote(task: Task, file: TFile | null): Promise<void> {
+  private validateLinkedNoteChange(task: Task, expected: string | undefined): void {
     if (task.parentKey) throw new Error("Only top-level tasks can link a note.");
+    if (this.stateFor(task)?.linkedNotePath !== expected) {
+      throw new Error("The linked note changed. Reopen the menu and try again.");
+    }
+  }
+
+  private async linkNote(task: Task, file: TFile | null, expected: string | undefined): Promise<void> {
+    this.validateLinkedNoteChange(task, expected);
     if (file && (file.path === task.path || file.extension.toLowerCase() !== "md" ||
         this.app.vault.getFileByPath(file.path) !== file)) {
       throw new Error("Choose an available Markdown note other than the task's source.");
@@ -537,8 +545,8 @@ export default class ProgressChecker extends Plugin {
     }
   }
 
-  private async createLinkedNote(task: Task, folder: string, name: string): Promise<TFile> {
-    if (task.parentKey) throw new Error("Only top-level tasks can link a note.");
+  private async createLinkedNote(task: Task, folder: string, name: string, expected: string | undefined): Promise<TFile> {
+    this.validateLinkedNoteChange(task, expected);
     const source = this.app.vault.getFileByPath(task.path);
     const note = this.index.notes.get(task.path);
     if (!source || note?.byKey.get(task.key) !== task) throw new SourceChangedError("The task list changed. Try again.");
@@ -554,9 +562,9 @@ export default class ProgressChecker extends Plugin {
     this.validateSource(source, task.path, await this.app.vault.read(source), note.source);
     const created = await this.app.vault.create(path, "");
     try {
-      await this.linkNote(task, created);
+      await this.linkNote(task, created, expected);
     } catch (error) {
-      throw new Error(`Created ${created.path}. The task could not be linked. Use Link existing note to attach it. ${error instanceof Error ? error.message : ""}`.trim());
+      throw new Error(`Created ${created.path}. Use the linked note menu to attach it. ${error instanceof Error ? error.message : ""}`.trim());
     }
     return created;
   }

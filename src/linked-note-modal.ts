@@ -11,6 +11,7 @@ export class LinkedNoteModal extends Modal {
     app: App,
     private readonly taskTitle: string,
     private readonly initialFolder: string,
+    private readonly replacing: boolean,
     private readonly folders: () => TFolder[],
     private readonly exists: (path: string) => boolean,
     private readonly create: (folder: string, name: string) => Promise<void>,
@@ -19,7 +20,7 @@ export class LinkedNoteModal extends Modal {
   }
 
   onOpen(): void {
-    this.setTitle("Create linked note");
+    this.setTitle(this.replacing ? "Replace with new note" : "Create linked note");
     let folder = this.initialFolder;
     const form = this.contentEl.createEl("form", { cls: "pc-new-task-form" });
     const name = new Setting(form).setName("Note name").controlEl.createEl("input", {
@@ -33,7 +34,7 @@ export class LinkedNoteModal extends Modal {
     const actions = new Setting(form);
     const cancel = actions.controlEl.createEl("button", { text: "Cancel", attr: { type: "button" } });
     const submit = actions.controlEl.createEl("button", {
-      cls: "mod-cta", text: "Create note", attr: { type: "submit" },
+      cls: "mod-cta", text: this.replacing ? "Create and replace" : "Create note", attr: { type: "submit" },
     });
     const updatePreview = () => {
       location.setDesc(folder || "/");

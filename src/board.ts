@@ -26,8 +26,8 @@ interface Controller {
   open(task: Task): Promise<void>;
   linkedNoteFolder(project: string): string;
   setLinkedNoteFolder(project: string, folder: TFolder): Promise<void>;
-  linkNote(task: Task, file: TFile | null): Promise<void>;
-  createLinkedNote(task: Task, folder: string, name: string): Promise<TFile>;
+  linkNote(task: Task, file: TFile | null, expected: string | undefined): Promise<void>;
+  createLinkedNote(task: Task, folder: string, name: string, expected: string | undefined): Promise<TFile>;
   destinations(): TFile[];
   create(draft: TaskDraft): Promise<CreatedTask>;
   createSubtask(parent: Task, title: string): Promise<void>;
@@ -177,6 +177,7 @@ export class Board extends MarkdownRenderChild {
 
     this.addChild(new BoardWidth(this.widthFrame, this.root, toolbar, this.controller));
     this.register(this.controller.subscribe(() => this.schedule()));
+    this.registerEvent(this.controller.app.workspace.on("active-leaf-change", () => this.schedule()));
     this.resize = new ResizeObserver(entries => {
       const changedPanels = new Set<HTMLElement>();
       for (const { target } of entries) {
@@ -823,20 +824,21 @@ export class Board extends MarkdownRenderChild {
   private showLinkedNoteMenu(task: Task, anchor: HTMLElement): void {
     const app = this.controller.app;
     const state = this.controller.state(task);
+    const currentPath = state?.linkedNotePath;
     const menu = new Menu().setUseNativeMenu(false).setNoIcon();
     const link = (file: TFile | null) => {
       void this.run(task, async () => {
-        await this.controller.linkNote(task, file);
+        await this.controller.linkNote(task, file, currentPath);
         return true;
       }).catch(error => this.noteError(error));
     };
-    menu.addItem(item => item.setTitle("Link existing note").onClick(() => {
-      const files = app.vault.getMarkdownFiles().filter(file => file.path !== task.path);
+    menu.addItem(item => item.setTitle(currentPath ? "Replace with existing note" : "Link existing note").onClick(() => {
+      const files = app.vault.getMarkdownFiles().filter(file => file.path !== task.path && file.path !== currentPath);
       new VaultPathPicker(app, files, "Search Markdown notes by name or path…", link).open();
     }));
-    menu.addItem(item => item.setTitle("Create linked note").onClick(() => {
+    menu.addItem(item => item.setTitle(currentPath ? "Replace with new note" : "Create linked note").onClick(() => {
       new LinkedNoteModal(
-        app, task.title, this.controller.linkedNoteFolder(state?.projectId ?? ""), () => this.folders(),
+        app, task.title, this.controller.linkedNoteFolder(state?.projectId ?? ""), Boolean(currentPath), () => this.folders(),
         path => {
           const slash = path.lastIndexOf("/");
           const folder = slash < 0 ? app.vault.getRoot() : app.vault.getFolderByPath(path.slice(0, slash));
@@ -846,7 +848,7 @@ export class Board extends MarkdownRenderChild {
         async (folder, name) => {
           let created: TFile | undefined;
           await this.run(task, async () => {
-            created = await this.controller.createLinkedNote(task, folder, name);
+            created = await this.controller.createLinkedNote(task, folder, name, currentPath);
             return true;
           });
           if (!created) throw new Error("The task is busy. Try again.");
@@ -854,7 +856,7 @@ export class Board extends MarkdownRenderChild {
         },
       ).open();
     }));
-    if (state?.linkedNotePath) {
+    if (currentPath) {
       menu.addItem(item => item.setTitle("Unlink note").onClick(() => link(null)));
     }
     this.showMenu(menu, anchor);
