@@ -64,9 +64,8 @@ function emptyGroups(): TaskGroups {
 
 interface Card {
   element: HTMLElement;
-  title: HTMLElement;
+  title: HTMLAnchorElement;
   source: HTMLButtonElement;
-  linkedNote: HTMLButtonElement;
   linkedNoteMenu: HTMLButtonElement;
   checkbox: HTMLInputElement;
   category: HTMLSelectElement;
@@ -546,8 +545,13 @@ export class Board extends MarkdownRenderChild {
     const content = element.createDiv({ cls: "pc-card-content" });
     const row = content.createDiv({ cls: "pc-card-row" });
     const checkbox = row.createEl("input", { attr: { type: "checkbox" } });
-    const title = row.createDiv({ cls: "pc-title", attr: { id: `pc-card-title-${++nextCardTitleId}` } });
-    const handle = row.createEl("button", {
+    const title = row.createEl("a", { cls: "pc-title", attr: { id: `pc-card-title-${++nextCardTitleId}` } });
+    const actions = row.createDiv({ cls: "pc-card-actions" });
+    const linkedNoteMenu = actions.createEl("button", {
+      cls: "pc-linked-note-menu", attr: { type: "button", "aria-haspopup": "menu" },
+    });
+    setIcon(linkedNoteMenu, "file");
+    const handle = actions.createEl("button", {
       cls: "pc-handle", text: "⠿", attr: { type: "button", "aria-label": "Move task" },
     });
 
@@ -562,14 +566,9 @@ export class Board extends MarkdownRenderChild {
     const source = footer.createEl("button", {
       cls: "pc-source", attr: { type: "button", "aria-label": "Open source note" },
     });
-    const linkedNote = footer.createEl("button", { cls: "pc-linked-note", attr: { type: "button" } });
-    const linkedNoteMenu = footer.createEl("button", {
-      cls: "pc-linked-note-menu", attr: { type: "button", "aria-label": "Manage linked note" },
-    });
-    for (const control of [checkbox, handle, category, project, source, linkedNote, linkedNoteMenu]) {
+    for (const control of [checkbox, handle, category, project, source, linkedNoteMenu]) {
       control.setAttribute("aria-describedby", title.id);
     }
-    setIcon(linkedNoteMenu, "ellipsis");
     const subtaskToggle = footer.createEl("button", {
       cls: "pc-subtask-toggle", attr: { type: "button", "aria-expanded": "false" },
     });
@@ -587,17 +586,18 @@ export class Board extends MarkdownRenderChild {
     const moreSubtasks = content.createEl("button", { cls: "pc-more", attr: { type: "button" } });
 
     const card: Card = {
-      element, title, source, linkedNote, linkedNoteMenu, checkbox, category, project, handle, details, summary, body, task, status,
+      element, title, source, linkedNoteMenu, checkbox, category, project, handle, details, summary, body, task, status,
       addSubtask, subtaskStatus, subtaskToggle, subtaskList, moreSubtasks, subtaskForm, subtaskTitle,
       childLimit: PAGE_SIZE, childrenOpen: false, rootTask: task,
     };
     this.cards.set(task.key, card);
-    linkedNote.addEventListener("click", event => {
+    title.addEventListener("click", event => {
+      if (!title.hasAttribute("href")) return;
+      event.preventDefault();
       event.stopPropagation();
       const path = this.controller.state(card.task)?.linkedNotePath;
       const file = path && this.markdownFile(path);
       if (file) void this.openLinkedNote(file);
-      else this.showLinkedNoteMenu(card.task, linkedNote);
     });
     linkedNoteMenu.addEventListener("click", event => {
       event.stopPropagation();
@@ -723,14 +723,18 @@ export class Board extends MarkdownRenderChild {
     card.project.disabled = busy || Boolean(task.parentKey);
     card.project.value = project;
     card.source.textContent = (task.path.split("/").pop() ?? task.path).replace(/\.md$/i, "");
-    const notePath = state?.linkedNotePath;
+    const notePath = task.parentKey ? undefined : state?.linkedNotePath;
     const linked = notePath && this.markdownFile(notePath);
-    card.linkedNote.hidden = Boolean(task.parentKey);
-    card.linkedNote.disabled = busy;
-    card.linkedNote.textContent = linked ? linked.basename : notePath ? "Note missing" : "Link note";
-    card.linkedNote.setAttribute("aria-label", linked ? "Open linked note" : notePath ? "Relink note" : "Link note");
-    card.linkedNoteMenu.hidden = Boolean(task.parentKey) || !linked;
+    if (linked) {
+      const vault = encodeURIComponent(this.controller.app.vault.getName());
+      card.title.href = `obsidian://open?vault=${vault}&file=${encodeURIComponent(linked.path)}`;
+    } else {
+      card.title.removeAttribute("href");
+    }
+    card.linkedNoteMenu.hidden = Boolean(task.parentKey);
     card.linkedNoteMenu.disabled = busy;
+    card.linkedNoteMenu.classList.toggle("pc-note-missing", Boolean(notePath && !linked));
+    card.linkedNoteMenu.setAttribute("aria-label", linked ? "Manage linked note" : notePath ? "Relink missing note" : "Link note");
     card.details.hidden = !task.details;
     card.addSubtask.hidden = status === "done";
     card.addSubtask.disabled = busy;

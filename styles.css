@@ -316,11 +316,25 @@
   cursor: pointer;
 }
 
-.pc-title {
+.pc-board .pc-title {
+  justify-self: start;
+  min-width: 0;
   color: var(--text-normal);
   font-weight: 550;
   line-height: 1.45;
   overflow-wrap: anywhere;
+  text-decoration: none;
+}
+
+.pc-board .pc-title[href]:is(:hover, :focus-visible) {
+  color: var(--text-accent);
+  text-decoration: underline;
+}
+
+.pc-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
 }
 
 .pc-card-footer {
@@ -394,7 +408,6 @@
 }
 
 .pc-board .pc-source,
-.pc-board .pc-linked-note,
 .pc-board .pc-linked-note-menu,
 .pc-board .pc-handle {
   height: auto;
@@ -403,8 +416,7 @@
   color: var(--text-muted);
 }
 
-.pc-board .pc-source,
-.pc-board .pc-linked-note {
+.pc-board .pc-source {
   justify-content: start;
   min-width: 0;
   max-width: 100%;
@@ -415,15 +427,24 @@
   overflow-wrap: anywhere;
 }
 
-.pc-board .pc-source:hover,
-.pc-board .pc-linked-note:hover,
-.pc-board .pc-linked-note-menu:hover {
+.pc-board .pc-source:hover {
   color: var(--text-accent);
   text-decoration: underline;
 }
 
 .pc-board .pc-linked-note-menu {
-  padding: 2px 4px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+}
+
+.pc-board .pc-linked-note-menu.pc-note-missing {
+  color: var(--text-error);
+}
+
+.pc-board .pc-linked-note-menu:is(:hover, :focus-visible) {
+  background: var(--background-modifier-hover);
+  color: var(--text-accent);
 }
 
 .pc-board .pc-linked-note-menu svg {
