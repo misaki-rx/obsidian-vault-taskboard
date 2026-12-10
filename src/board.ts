@@ -106,6 +106,11 @@ const labels: Record<Status, string> = {
   done: "Reopen task",
 };
 const checkboxDestination: Record<Status, Status> = { todo: "progress", progress: "done", done: "progress" };
+const linkedNoteActions = {
+  unlinked: { icon: "file-plus-2", label: "Link note" },
+  linked: { icon: "file", label: "Manage linked note" },
+  missing: { icon: "file-warning", label: "Relink missing note" },
+};
 
 export class Board extends MarkdownRenderChild {
   private widthFrame!: HTMLElement;
@@ -550,7 +555,6 @@ export class Board extends MarkdownRenderChild {
     const linkedNoteMenu = actions.createEl("button", {
       cls: "pc-linked-note-menu", attr: { type: "button", "aria-haspopup": "menu" },
     });
-    setIcon(linkedNoteMenu, "file");
     const handle = actions.createEl("button", {
       cls: "pc-handle", text: "⠿", attr: { type: "button", "aria-label": "Move task" },
     });
@@ -733,8 +737,13 @@ export class Board extends MarkdownRenderChild {
     }
     card.linkedNoteMenu.hidden = Boolean(task.parentKey);
     card.linkedNoteMenu.disabled = busy;
-    card.linkedNoteMenu.classList.toggle("pc-note-missing", Boolean(notePath && !linked));
-    card.linkedNoteMenu.setAttribute("aria-label", linked ? "Manage linked note" : notePath ? "Relink missing note" : "Link note");
+    const noteStatus = linked ? "linked" : notePath ? "missing" : "unlinked";
+    if (card.linkedNoteMenu.dataset.noteStatus !== noteStatus) {
+      const { icon, label } = linkedNoteActions[noteStatus];
+      card.linkedNoteMenu.dataset.noteStatus = noteStatus;
+      card.linkedNoteMenu.setAttribute("aria-label", label);
+      setIcon(card.linkedNoteMenu, icon);
+    }
     card.details.hidden = !task.details;
     card.addSubtask.hidden = status === "done";
     card.addSubtask.disabled = busy;

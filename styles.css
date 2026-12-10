@@ -438,13 +438,17 @@
   padding: 0;
 }
 
-.pc-board .pc-linked-note-menu.pc-note-missing {
-  color: var(--text-error);
-}
-
 .pc-board .pc-linked-note-menu:is(:hover, :focus-visible) {
   background: var(--background-modifier-hover);
   color: var(--text-accent);
+}
+
+.pc-board .pc-linked-note-menu[data-note-status="linked"] {
+  color: var(--text-accent);
+}
+
+.pc-board .pc-linked-note-menu[data-note-status="missing"] {
+  color: var(--text-error);
 }
 
 .pc-board .pc-linked-note-menu svg {
