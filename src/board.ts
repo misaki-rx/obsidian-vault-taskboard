@@ -69,6 +69,7 @@ interface Card {
   linkedNoteMenu: HTMLButtonElement;
   checkbox: HTMLInputElement;
   category: HTMLSelectElement;
+  categorySizingOption?: HTMLOptionElement;
   project: HTMLSelectElement;
   handle: HTMLButtonElement;
   details: HTMLDetailsElement;
@@ -561,8 +562,14 @@ export class Board extends MarkdownRenderChild {
 
     const footer = content.createDiv({ cls: "pc-card-footer" });
     const subtaskStatus = footer.createSpan({ cls: "pc-subtask-status" });
-    const category = footer.createEl("select", { cls: "pc-category", attr: { "aria-label": "Change category" } });
+    const categoryField = CSS.supports("field-sizing", "content")
+      ? footer : footer.createDiv({ cls: "pc-category-field" });
+    const category = categoryField.createEl("select", { cls: "pc-category", attr: { "aria-label": "Change category" } });
     fillCategories(category, this.categoryNames, "assign");
+    // Measure the selected label with the same native control on older renderers.
+    const categorySizingOption = categoryField === footer ? undefined : categoryField.createEl("select", {
+      cls: "pc-category pc-category-sizing", attr: { "aria-hidden": "true", tabindex: "-1" },
+    }).createEl("option");
     const projectField = footer.createDiv({ cls: "pc-card-project" });
     setIcon(projectField.createSpan({ cls: "pc-project-icon" }), "folder");
     const project = projectField.createEl("select", { cls: "pc-task-project", attr: { "aria-label": "Change project" } });
@@ -590,7 +597,7 @@ export class Board extends MarkdownRenderChild {
     const moreSubtasks = content.createEl("button", { cls: "pc-more", attr: { type: "button" } });
 
     const card: Card = {
-      element, title, source, linkedNoteMenu, checkbox, category, project, handle, details, summary, body, task, status,
+      element, title, source, linkedNoteMenu, checkbox, category, categorySizingOption, project, handle, details, summary, body, task, status,
       addSubtask, subtaskStatus, subtaskToggle, subtaskList, moreSubtasks, subtaskForm, subtaskTitle,
       childLimit: PAGE_SIZE, childrenOpen: false, rootTask: task,
     };
@@ -724,6 +731,10 @@ export class Board extends MarkdownRenderChild {
     card.category.disabled = busy;
     const state = this.controller.state(task);
     card.category.value = state?.category ?? "";
+    if (card.categorySizingOption) {
+      const label = card.category.selectedOptions[0]?.label ?? "";
+      if (card.categorySizingOption.text !== label) card.categorySizingOption.text = label;
+    }
     card.project.disabled = busy || Boolean(task.parentKey);
     card.project.value = project;
     card.source.textContent = (task.path.split("/").pop() ?? task.path).replace(/\.md$/i, "");
